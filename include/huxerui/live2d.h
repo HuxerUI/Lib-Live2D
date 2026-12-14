@@ -293,7 +293,7 @@ public:
   ///   for (const auto& group : asset.Info().motion_groups) {
   ///     if (group.count == 0) continue;
   ///     auto result = controller.PlayMotion(group.name, 0, {.priority = 2, .force = true});
-  ///     status = result.Succeeded() ? "Playing " + std::to_string(result.Value().value) : result.Error().message;
+  ///     status = result.Succeeded() ? "Playing " + std::to_string(result->value) : result.Error().message;
   ///     return;
   ///   }
   ///   status = "This model has no motions";

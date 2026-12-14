@@ -110,7 +110,7 @@ Task<void> Load(Fixture* fixture) {
   Require(!raw_limited.Succeeded() && raw_limited.Error().code == LoadErrorCode::ResourceLimit,
           "Raw byte limit not enforced");
   auto result = co_await LoadModelAsync(model_file);
-  Require(result.Succeeded() && result.Value().Info().parameters.size() == raw_model.Value().Info().parameters.size(),
+  Require(result.Succeeded() && result->Info().parameters.size() == raw_model->Info().parameters.size(),
           "File and raw loaders produced different metadata");
   fixture->loaded = true;
   if (!result.Succeeded()) { fixture->error = result.Error().message; co_return; }
