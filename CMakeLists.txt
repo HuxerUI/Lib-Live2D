@@ -11,9 +11,6 @@ endif ()
 project(huxerui_live2d VERSION 0.1.0 LANGUAGES NONE)
 
 include("${CMAKE_CURRENT_SOURCE_DIR}/HuxerUIProject.cmake")
-if (HUXERUI_PROJECT_PLAN_ONLY)
-    return()
-endif ()
 
 file(GLOB_RECURSE LIBRARY_SOURCE_FILES CONFIGURE_DEPENDS
         "${CMAKE_CURRENT_SOURCE_DIR}/src/*.cpp"
@@ -77,22 +74,22 @@ endif ()
 huxerui_add_library(huxerui_live2d
         SOURCES
             ${LIBRARY_SOURCE_FILES}
-        RESOURCES
-            resources
-        RESOURCE_NAMESPACE
-            huxerui_live2d
+        PUBLIC_INCLUDES
+            "$<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/include>"
+            "$<INSTALL_INTERFACE:include>"
 )
 
 add_library(HuxerUI::Live2D ALIAS huxerui_live2d)
+
+huxerui_add_resources(huxerui_live2d
+        ROOT resources
+        NAMESPACE huxerui_live2d
+)
 
 if (HUXERUI_LIBRARY_GRAPH_ONLY)
     return()
 endif ()
 
-target_include_directories(huxerui_live2d PUBLIC
-        "$<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/include>"
-        "$<INSTALL_INTERFACE:include>"
-)
 target_include_directories(huxerui_live2d PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/src")
 target_compile_features(huxerui_live2d PUBLIC cxx_std_20)
 include("${CMAKE_CURRENT_SOURCE_DIR}/cmake/Cubism.cmake")
