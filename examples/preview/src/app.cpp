@@ -140,9 +140,8 @@ Task<IoResult<AsyncInputStream>> OpenSample(Resources resources, std::string pat
 
 Task<void> LoadSample(Resources resources, std::size_t index, State<std::size_t> selected,
                       State<LoadedModel> model, State<Status> status, State<bool> failed) {
-  auto loaded = co_await LoadModelAsync(characters[index].entry, [resources](std::string path) {
-    return OpenSample(resources, std::move(path));
-  });
+  auto loaded = co_await LoadModelAsync(PackageSource::FromRawResource(
+      characters[index].entry, [resources](std::string path) { return OpenSample(resources, std::move(path)); }));
   if (selected != index) co_return;
   if (loaded.Succeeded()) {
     model = LoadedModel{index, std::move(loaded).Value()};
@@ -157,8 +156,8 @@ std::vector<MotionChoice> MotionChoices(const ModelAsset& asset) {
   std::vector<MotionChoice> choices;
   if (!asset.HasValue()) return choices;
   for (const auto& group : asset.Info().motion_groups) {
-    for (int index = 0; index < group.count; ++index) {
-      choices.push_back({group.name, index});
+    for (const auto& motion : group.motions) {
+      choices.push_back({group.name, motion.index});
     }
   }
   return choices;
@@ -170,9 +169,9 @@ StringVariant MotionLabel(const MotionChoice& motion) {
   return StringVariant::Format(app::strings::named_motion, motion.group, motion.index + 1);
 }
 
-bool Play(const ModelController& controller, const MotionChoice& motion, State<Status> status) {
-  const auto result = controller.PlayMotion(motion.group, motion.index,
-                                          {.force = true, .loop = motion.group == "Idle"});
+bool Play(const ModelSession& session, const MotionChoice& motion, State<Status> status) {
+  const auto result = session.PlayMotion(motion.group, motion.index,
+                                         {.force = true, .loop = motion.group == "Idle"});
   if (!result.Succeeded()) {
     status = StringVariant::Format(app::strings::playback_error, result.Error().message);
     return false;
@@ -216,7 +215,6 @@ View Gallery() {
   const bool compact = UseViewportClass() != ViewportClass::Expanded;
   auto selected = UseState(std::size_t{0});
   auto model = UseState(LoadedModel{});
-  const ModelController controller = UseState(ModelController{});
   auto panel_open = UseState(false);
   auto paused = UseState(false);
   auto ready = UseState(false);
@@ -248,31 +246,32 @@ View Gallery() {
   }, selected, reload);
 
   const auto asset = model->index == index ? model->asset : ModelAsset{};
+  const ModelSession session = UseModelSession(asset);
   const auto motions = MotionChoices(asset);
-  const bool available = asset.HasValue() && ready && !failed;
+  const bool available = session.HasValue() && ready && !failed;
   std::vector<StringVariant> expressions{app::strings::default_expression};
   if (asset.HasValue()) {
     for (std::size_t i = 0; i < asset.Info().expressions.size(); ++i) {
       expressions.push_back(StringVariant::Format(app::strings::numbered_expression, i + 1));
     }
   }
-  const auto play_idle = [controller, motions, motion_index, status] {
+  const auto play_idle = [session, motions, motion_index, status] {
     for (std::size_t i = 0; i < motions.size(); ++i) {
       if (motions[i].group != "Idle") continue;
-      if (Play(controller, motions[i], status)) {
+      if (Play(session, motions[i], status)) {
         motion_index = i;
         status = StringVariant(app::strings::interaction_hint);
       }
       return;
     }
   };
-  const auto interact = [controller, motions, interaction_index, motion_index, status, paused] {
+  const auto interact = [session, motions, interaction_index, motion_index, status, paused] {
     std::vector<std::size_t> choices;
     for (std::size_t i = 0; i < motions.size(); ++i) if (motions[i].group == "TapBody") choices.push_back(i);
     if (choices.empty()) return;
     const auto choice = choices[interaction_index % choices.size()];
     const auto& motion = motions[choice];
-    if (Play(controller, motion, status)) {
+    if (Play(session, motion, status)) {
       interaction_index += 1;
       motion_index = choice;
       paused = false;
@@ -280,8 +279,8 @@ View Gallery() {
     }
   };
 
-  View character = asset.HasValue()
-      ? ModelView(asset, {.controller = controller, .paused = paused})
+  View character = session.HasValue()
+      ? ModelView(session, {.paused = paused})
             .On<ModelEvents::Ready>([ready, status, play_idle] {
               ready = true;
               status = StringVariant(app::strings::interaction_hint);
@@ -345,8 +344,8 @@ View Gallery() {
     selectors.Add(Select(motions, std::min<std::size_t>(motion_index, motions.size() - 1),
                         [](const MotionChoice& motion) { return Text(MotionLabel(motion)); })
         .Label(app::strings::motion_label)
-        .OnChanged([controller, motions, motion_index, paused, status, panel_open](std::size_t next) {
-          if (Play(controller, motions[next], status)) {
+        .OnChanged([session, motions, motion_index, paused, status, panel_open](std::size_t next) {
+          if (Play(session, motions[next], status)) {
             motion_index = next;
             paused = false;
             status = motions[next];
@@ -358,9 +357,9 @@ View Gallery() {
     selectors.Add(Select(expressions, std::min<std::size_t>(expression_index, expressions.size() - 1),
                         [](const StringVariant& label) { return Text(label); })
         .Label(app::strings::expression_label)
-        .OnChanged([controller, asset, expression_index, status, panel_open](std::size_t next) {
-          const auto error = next == 0 ? controller.ClearExpression()
-                                      : controller.SetExpression(asset.Info().expressions[next - 1]);
+        .OnChanged([session, asset, expression_index, status, panel_open](std::size_t next) {
+          const auto error = next == 0 ? session.ClearExpression()
+                                      : session.SetExpression(asset.Info().expressions[next - 1]);
           if (error.code == PlaybackErrorCode::None) {
             expression_index = next;
             panel_open = false;

@@ -60,19 +60,13 @@ huxerui_use_library(example_live2d
         PATH "${CMAKE_CURRENT_SOURCE_DIR}/../.."
 )
 
-if (NOT HUXERUI_LIBRARY_GRAPH_ONLY)
-    if (APPLE OR EMSCRIPTEN)
-        live2d_configure_app(example_live2d)
-    endif ()
-endif ()
-
 option(LIVE2D_BUILD_INTEGRATION_TEST "Build the host integration test" OFF)
 if (LIVE2D_BUILD_INTEGRATION_TEST AND APPLE AND NOT IOS AND NOT HUXERUI_LIBRARY_GRAPH_ONLY)
     find_package(HuxerUI CONFIG REQUIRED COMPONENTS static testing)
-    add_executable(live2d_integration MACOSX_BUNDLE "${CMAKE_CURRENT_SOURCE_DIR}/../../tests/model_integration.cpp")
+    add_executable(live2d_integration "${CMAKE_CURRENT_SOURCE_DIR}/../../tests/model_integration.cpp")
     target_link_libraries(live2d_integration PRIVATE HuxerUI::Live2D HuxerUI::testing)
     target_compile_definitions(live2d_integration PRIVATE
-            LIVE2D_TEST_MODEL_ROOT="${LIVE2D_CUBISM_NATIVE_ROOT}/Samples/Resources/Wanko")
+            LIVE2D_TEST_MODEL_ROOT="${LIVE2D_CUBISM_NATIVE_ROOT}/Samples/Resources/Wanko"
+            LIVE2D_TEST_MAO_ROOT="${CMAKE_CURRENT_SOURCE_DIR}/resources/raw/Mao")
     huxerui_enable_codegen(live2d_integration)
-    live2d_configure_app(live2d_integration)
 endif ()

@@ -4,6 +4,7 @@
 #define STBI_ONLY_PNG
 #define STBI_NO_STDIO
 #include <stb_image.h>
+
 #include <limits>
 #include <stdexcept>
 
@@ -31,8 +32,22 @@ DecodedImage DecodeImage(const Bytes& bytes, const LoadLimits& limits) {
   return result;
 }
 
-Task<std::vector<DecodedImage>> DecodeImagesAsync(const AssetData& asset) {
+std::vector<DecodedImage> DecodeImagesSync(const AssetImpl& asset) {
   std::vector<DecodedImage> images;
+  images.reserve(asset.manifest.textures.size());
+  std::uint64_t decoded_bytes = 0;
+  for (const auto& path : asset.manifest.textures) {
+    auto image = DecodeImage(asset.files.at(path), asset.limits);
+    decoded_bytes += image.rgba.size();
+    if (decoded_bytes > asset.limits.total_bytes) throw std::runtime_error("Decoded texture budget exceeded");
+    images.push_back(std::move(image));
+  }
+  return images;
+}
+
+Task<std::vector<DecodedImage>> DecodeImagesAsync(const AssetImpl& asset) {
+  std::vector<DecodedImage> images;
+  images.reserve(asset.manifest.textures.size());
   std::uint64_t decoded_bytes = 0;
   for (const auto& path : asset.manifest.textures) {
     auto image = co_await RunWorker(DecodeImage, asset.files.at(path), asset.limits);

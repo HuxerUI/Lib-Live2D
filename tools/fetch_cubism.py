@@ -40,7 +40,8 @@ def fetch(cache, sdk):
         with tempfile.NamedTemporaryFile(dir=cache, suffix=".download", delete=False) as output:
             temporary = Path(output.name)
             try:
-                with urllib.request.urlopen(url, timeout=60) as response:
+                request = urllib.request.Request(url, headers={"User-Agent": "HuxerUI-Live2D-Fetcher/1.0"})
+                with urllib.request.urlopen(request, timeout=60) as response:
                     shutil.copyfileobj(response, output)
                 output.close()
                 if digest(temporary) != expected:

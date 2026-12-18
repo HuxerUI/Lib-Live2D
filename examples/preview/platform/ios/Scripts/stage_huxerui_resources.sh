@@ -23,5 +23,3 @@ if [ -n "${HUXERUI_INTEGRATION_PLAN:-}" ]; then
     printf '}\n'
   } > "$HUXERUI_INTEGRATION_PLAN"
 fi
-
-"${HUXERUI_CMAKE_EXECUTABLE:-cmake}" -E copy_directory "$HUXERUI_CORE_BUILD_DIR/live2d-ios/FrameworkMetallibs" "$TARGET_BUILD_DIR/$UNLOCALIZED_RESOURCES_FOLDER_PATH/FrameworkMetallibs"

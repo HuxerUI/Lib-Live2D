@@ -1,9 +1,13 @@
 #include "native/native_model.h"
-#include <Rendering/OpenGL/CubismRenderer_OpenGLES2.hpp>
-#include <stdexcept>
 
+#include <Rendering/OpenGL/CubismRenderer_OpenGLES2.hpp>
 #include <EGL/egl.h>
 #include <huxerui/android/external_texture.h>
+
+#include <cstring>
+#include <mutex>
+#include <stdexcept>
+#include <vector>
 
 namespace huxerui::live2d::detail {
 namespace {
@@ -14,8 +18,7 @@ using Mailbox = huxerui::android::GlTexture;
 struct WorkerRuntimeLease {
   std::shared_ptr<void> runtime;
   ~WorkerRuntimeLease() {
-    // Serialize the last worker release with acquisition of the next Cubism runtime.
-    std::lock_guard lock(CubismMutex());
+    std::lock_guard lock(CubismLifecycleMutex());
     runtime.reset();
   }
 };
@@ -45,6 +48,8 @@ public:
     }
   }
   ~Context();
+
+  std::mutex egl_mutex;
   WorkerSequence preparation;
   bool prepared = false;
   EGLDisplay display = EGL_NO_DISPLAY;
@@ -54,17 +59,25 @@ public:
 
 class CurrentContext {
 public:
-  explicit CurrentContext(Context& context) : producer_(context.display), display_(eglGetCurrentDisplay()),
-      context_(eglGetCurrentContext()), draw_(eglGetCurrentSurface(EGL_DRAW)), read_(eglGetCurrentSurface(EGL_READ)) {
+  explicit CurrentContext(Context& context)
+      : lock_(context.egl_mutex),
+        producer_(context.display),
+        display_(eglGetCurrentDisplay()),
+        context_(eglGetCurrentContext()),
+        draw_(eglGetCurrentSurface(EGL_DRAW)),
+        read_(eglGetCurrentSurface(EGL_READ)) {
     if (!eglMakeCurrent(context.display, context.surface, context.surface, context.context)) {
       throw std::runtime_error("Cannot make the Cubism EGL context current");
     }
   }
+
   ~CurrentContext() {
     if (display_ != EGL_NO_DISPLAY) eglMakeCurrent(display_, draw_, read_, context_);
     else eglMakeCurrent(producer_, EGL_NO_SURFACE, EGL_NO_SURFACE, EGL_NO_CONTEXT);
   }
+
 private:
+  std::unique_lock<std::mutex> lock_;
   EGLDisplay producer_, display_;
   EGLContext context_;
   EGLSurface draw_, read_;
@@ -80,6 +93,7 @@ Context::~Context() {
 }
 
 std::shared_ptr<Context> AcquireContext(const std::shared_ptr<void>& runtime) {
+  std::lock_guard lock(CubismLifecycleMutex());
   auto& shared = CubismGraphicsContext(runtime);
   if (!shared) shared = std::make_shared<Context>();
   return std::static_pointer_cast<Context>(shared);
@@ -87,8 +101,10 @@ std::shared_ptr<Context> AcquireContext(const std::shared_ptr<void>& runtime) {
 
 class GlSurface final : public PlatformSurface {
 public:
-  GlSurface(const AssetData& asset, NativeModel& model)
-      : context_(AcquireContext(asset.runtime)), model_(model), mailbox_(std::make_shared<Mailbox>(asset.info.canvas)) {
+  GlSurface(const AssetImpl& asset, NativeModel& model, SessionMode mode)
+      : context_(AcquireContext(asset.runtime)),
+        model_(model),
+        mailbox_(mode == SessionMode::ExternalTexture ? std::make_shared<Mailbox>(asset.info.canvas) : nullptr) {
     CurrentContext current(*context_);
     try {
       model_.CreateRenderer(1, 1);
@@ -108,42 +124,89 @@ public:
       glGenTextures(1, &target_);
       glGenFramebuffers(1, &framebuffer_);
       if (glGetError() != GL_NO_ERROR) throw std::runtime_error("Cannot upload model textures to OpenGL");
-    } catch (...) { Release(); throw; }
+    } catch (...) {
+      Release();
+      throw;
+    }
   }
 
   ~GlSurface() override {
-    try { CurrentContext current(*context_); Release(); } catch (...) {}
-    mailbox_->Finish();
-  }
-
-  std::shared_ptr<ExternalTexture> Texture() const override { return mailbox_; }
-
-  PlaybackError Draw(NativeModel& model, Size pixels) override {
     try {
       CurrentContext current(*context_);
-      const int width = static_cast<int>(pixels.width), height = static_cast<int>(pixels.height);
+      Release();
+    } catch (...) {}
+    if (mailbox_) mailbox_->Finish();
+  }
+
+  std::shared_ptr<ExternalTexture> Texture() const noexcept override { return mailbox_; }
+
+  PlaybackError Draw(
+      NativeModel& model, int pixel_width, int pixel_height, const Camera2D& camera,
+      Color clear_color, bool publish_texture) override {
+    try {
+      CurrentContext current(*context_);
       glBindFramebuffer(GL_FRAMEBUFFER, framebuffer_);
-      // Orphan storage retained by the previous EGLImage before publishing another frame.
-      glBindTexture(GL_TEXTURE_2D, target_);
-      ConfigureTexture();
-      glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA, width, height, 0, GL_RGBA, GL_UNSIGNED_BYTE, nullptr);
-      glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, target_, 0);
-      if (glCheckFramebufferStatus(GL_FRAMEBUFFER) != GL_FRAMEBUFFER_COMPLETE) {
-        return {PlaybackErrorCode::BackendFailed, "Incomplete OpenGL framebuffer"};
+      // Allocate fresh target storage when publishing to detach any previously exported EGLImage.
+      const bool must_allocate = publish_texture || rendered_width_ != pixel_width || rendered_height_ != pixel_height;
+      if (must_allocate) {
+        rendered_width_ = 0;
+        rendered_height_ = 0;
+        glBindTexture(GL_TEXTURE_2D, target_);
+        ConfigureTexture();
+        glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA, pixel_width, pixel_height, 0, GL_RGBA, GL_UNSIGNED_BYTE, nullptr);
+        glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, target_, 0);
+        if (glCheckFramebufferStatus(GL_FRAMEBUFFER) != GL_FRAMEBUFFER_COMPLETE) {
+          return {PlaybackErrorCode::BackendFailed, "Incomplete OpenGL framebuffer"};
+        }
+        model.SetRenderTargetSize(static_cast<cubism::csmUint32>(pixel_width),
+                                  static_cast<cubism::csmUint32>(pixel_height));
       }
-      model.SetRenderTargetSize(width, height);
-      glViewport(0, 0, width, height);
+      glViewport(0, 0, pixel_width, pixel_height);
       glDisable(GL_SCISSOR_TEST);
       glColorMask(GL_TRUE, GL_TRUE, GL_TRUE, GL_TRUE);
-      glClearColor(0, 0, 0, 0);
+      glClearColor(clear_color.red * clear_color.alpha, clear_color.green * clear_color.alpha,
+                   clear_color.blue * clear_color.alpha, clear_color.alpha);
       glClear(GL_COLOR_BUFFER_BIT);
-      auto projection = model.Projection();
+      auto projection = model.Projection({static_cast<float>(pixel_width), static_cast<float>(pixel_height)}, camera);
       auto* renderer = model.GetRenderer<Renderer>();
       renderer->SetMvpMatrix(&projection);
       renderer->DrawModel();
       if (glGetError() != GL_NO_ERROR) return {PlaybackErrorCode::BackendFailed, "OpenGL rendering failed"};
-      mailbox_->PublishCurrent({.texture_name = target_, .pixel_width = width, .pixel_height = height,
-                                .origin = Mailbox::Origin::BottomLeft, .alpha = Mailbox::Alpha::Premultiplied});
+      rendered_width_ = pixel_width;
+      rendered_height_ = pixel_height;
+      if (publish_texture && mailbox_) {
+        mailbox_->PublishCurrent({.texture_name = target_, .pixel_width = pixel_width, .pixel_height = pixel_height,
+                                  .origin = Mailbox::Origin::BottomLeft, .alpha = Mailbox::Alpha::Premultiplied});
+      }
+      return {};
+    } catch (const std::runtime_error& error) {
+      return {PlaybackErrorCode::BackendFailed, error.what()};
+    }
+  }
+
+  PlaybackError ReadPixelsInto(
+      std::span<std::byte> destination, std::size_t bytes_per_row, int& out_width, int& out_height) const override {
+    if (rendered_width_ <= 0 || rendered_height_ <= 0) {
+      return {PlaybackErrorCode::NotReady, "No frame has been rendered yet"};
+    }
+    ValidatePixelBuffer(rendered_width_, rendered_height_, destination, bytes_per_row);
+    try {
+      CurrentContext current(*context_);
+      const std::size_t row_bytes = static_cast<std::size_t>(rendered_width_) * 4;
+      scratch_.resize(row_bytes * static_cast<std::size_t>(rendered_height_));
+      glBindFramebuffer(GL_FRAMEBUFFER, framebuffer_);
+      glPixelStorei(GL_PACK_ALIGNMENT, 1);
+      glReadPixels(0, 0, rendered_width_, rendered_height_, GL_RGBA, GL_UNSIGNED_BYTE, scratch_.data());
+      if (glGetError() != GL_NO_ERROR) {
+        return {PlaybackErrorCode::BackendFailed, "OpenGL pixel readback failed"};
+      }
+      for (int y = 0; y < rendered_height_; ++y) {
+        const int src_y = rendered_height_ - 1 - y;
+        std::memcpy(destination.data() + static_cast<std::size_t>(y) * bytes_per_row,
+                    scratch_.data() + static_cast<std::size_t>(src_y) * row_bytes, row_bytes);
+      }
+      out_width = rendered_width_;
+      out_height = rendered_height_;
       return {};
     } catch (const std::runtime_error& error) {
       return {PlaybackErrorCode::BackendFailed, error.what()};
@@ -157,17 +220,23 @@ private:
     glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
     glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
   }
+
   void Release() {
     model_.DeleteRenderer();
-    glDeleteTextures(static_cast<GLsizei>(textures_.size()), textures_.data());
-    glDeleteTextures(1, &target_);
-    glDeleteFramebuffers(1, &framebuffer_);
+    if (!textures_.empty()) glDeleteTextures(static_cast<GLsizei>(textures_.size()), textures_.data());
+    if (target_) glDeleteTextures(1, &target_);
+    if (framebuffer_) glDeleteFramebuffers(1, &framebuffer_);
   }
+
   std::shared_ptr<Context> context_;
   NativeModel& model_;
   std::shared_ptr<Mailbox> mailbox_;
   std::vector<GLuint> textures_;
-  GLuint target_ = 0, framebuffer_ = 0;
+  GLuint target_ = 0;
+  GLuint framebuffer_ = 0;
+  int rendered_width_ = 0;
+  int rendered_height_ = 0;
+  mutable std::vector<std::uint8_t> scratch_;
 };
 
 } // namespace
@@ -175,12 +244,11 @@ private:
 Task<void> PrepareGlContextAsync(std::shared_ptr<void> runtime) {
   auto context = AcquireContext(runtime);
   auto lease = std::make_shared<WorkerRuntimeLease>();
-  lease->runtime = runtime;
-  co_await context->preparation.Run([lease](std::stop_token stop) {
-    auto* context = static_cast<Context*>(CubismGraphicsContext(lease->runtime).get());
-    if (stop.stop_requested() || context->prepared) return;
-    // The context is used by renderers only after this preparation task completes.
+  lease->runtime = std::move(runtime);
+  co_await context->preparation.Run([lease, context](std::stop_token stop) {
+    if (stop.stop_requested()) return;
     CurrentContext current(*context);
+    if (context->prepared) return;
     cubism::Rendering::CubismShader_OpenGLES2::GetInstance();
     glFinish();
     if (glGetError() != GL_NO_ERROR) throw std::runtime_error("Cannot prepare Cubism OpenGL shaders");
@@ -188,8 +256,9 @@ Task<void> PrepareGlContextAsync(std::shared_ptr<void> runtime) {
   });
 }
 
-std::unique_ptr<PlatformSurface> CreatePlatformSurface(const AssetData& asset, NativeModel& model) {
-  return std::make_unique<GlSurface>(asset, model);
+std::unique_ptr<PlatformSurface> CreatePlatformSurface(
+    const AssetImpl& asset, NativeModel& model, SessionMode mode) {
+  return std::make_unique<GlSurface>(asset, model, mode);
 }
 
 } // namespace huxerui::live2d::detail

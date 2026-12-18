@@ -159,3 +159,26 @@ The Native integration test now verifies that a two-second Wanko motion complete
 The Web contract test compiles an in-memory test bundle that exposes bridge internals without changing the shipped API. It checks eight seconds of model-time advancement over 60 frames at eightfold speed, distinguishes invalid dependency paths from malformed manifests, and retires multiple shader contexts while another context and model asset remain alive. Deferred cleanup keeps a context registered while shaders are loading and removes it afterward. Cubism Web 5 R5 lacks a public per-context removal method, so the adapter accesses its pinned shader registry; rerun these checks when upgrading the SDK.
 
 Native integration, host-contract tests, Web type checking and contract tests, and macOS, Android, Web, and iOS arm64 Simulator builds passed. Doxygen reported no documentation warnings. The Web timing and cleanup checks replace GPU calls and do not establish browser pixel or device-input correctness.
+
+## v2 architecture & headless validation (HuxerUI 0.8.0)
+
+Validated on macOS arm64 (Xcode 27.2 without optional `MetalToolchain` installed, HuxerUI 0.8.0, Cubism Native & Web 5 R5, Emscripten 6.0.5, JDK 17):
+
+- **macOS CTest suite (plain non-`.app` CLI executables, zero `FrameworkMetallibs`, zero `live2d_configure_app`)**:
+  ```sh
+  cmake -S tests -B .huxerui/tests -G Ninja -DCMAKE_PREFIX_PATH="$HUXERUI_HOME" -DCMAKE_BUILD_TYPE=Debug
+  cmake --build .huxerui/tests --parallel 8
+  ctest --test-dir .huxerui/tests --output-on-failure -V
+  ```
+  3/3 tests passed:
+  - `live2d_host_contract`: HuxerUI host mounting, state wakeup, and texture lifecycle contract.
+  - `live2d_headless_session`: Runtime-free sync `PackageSource` (`FromFile`, `FromMemory`, `FromReader`, limits, traversal, rejection of async-only sources), `MotionInfo::duration_seconds`, `FindParameter`/`FindPart`, pure-CPU `SimulationOnly` verifying `BeforePhysics` `ParamAngleX` drives Mao's `ParamHairFront` physics while `AfterPhysics` does not, saved-baseline non-pollution, zero-delta `Add` non-accumulation, `PartOpacityWrite` override/restore, `ignore_invalid_handles`, deterministic `Reset(blink_seed)` repeatability, `start_time_seconds` + `stabilize_physics`, `<huxerui/live2d_render_data.h>` (`InspectTextures` + sorted `InspectRenderFrame`), and non-UI worker-thread Metal `PixelsOnly` + `ExternalTexture` offscreen rendering (`640x360`, `360x640`, `256x256` with padded stride sentinel verification, transparent corners, `clear_color`, `Camera2D` pixel & inverse `HitTest`, `ReadPixelsInto` exact equality, `RenderedPixels::ToBitmap()`).
+  - `live2d_model_integration`: Async `PackageSource` (`FromFile`, `FromRawResource`, `FromAsyncReader`), `UseModelSession` + `ModelView` (`DriveMode::ViewFrame`, two simultaneous `DriveMode::External` views, duplicate `ViewFrame` `std::logic_error`), `MotionFinished`, 8x `playback_rate`, unmount `Close()`, remount, and empirical `macos::MetalTexture::SnapshotAsync()` vs `RenderPixels()` upright orientation check (`mean_upright_diff = 0`, `mean_flipped_diff = 22.92`).
+- **CPU-only build (`-DLIVE2D_BUILD_GPU_BACKENDS=OFF`)**: Built without platform GPU renderers; `live2d_host_contract` and `live2d_headless_session` (CPU suite + verifying `PixelsOnly` returns `UnsupportedBackend`) passed (2/2).
+- **Missing-SDK stub build (`-DLIVE2D_ALLOW_MISSING_SDK=ON -DLIVE2D_CUBISM_NATIVE_ROOT=/nonexistent/cubism`)**: Built stub `HuxerUI::Live2D`; `live2d_host_contract` and `live2d_stub_backend` (verifying immediate `LoadErrorCode::UnsupportedBackend`) passed (2/2).
+- **Web (`tsc`, inline GLSL bundle, Node Core contract, Emscripten preview)**:
+  - `tsc -p platform/web/tsconfig.json`, `tools/build_web.mjs`, and `node tests/web_core_contract.mjs` (inline WebGL shaders, `BeforePhysics` vs `AfterPhysics` on Mao, `SeededEyeBlink` determinism, `MotionInfo`/`parts` metadata, 8x timing, deferred shader context cleanup) passed.
+  - `examples/preview`: `huxerui build web` (Emscripten 6.0.5) succeeded (`example_live2d.js`).
+- **macOS, Android, and iOS Simulator preview builds**:
+  - `examples/preview`: `huxerui build macos` (`example_live2d.app`), `huxerui build android` (`app-debug.apk`, arm64-v8a), and `huxerui build ios` (universal arm64 + x86_64 Simulator `Live2D Preview.app` via `lipo` Core slice merging) all succeeded.
+  - Physical Android/iOS device runtime checks, browser pixel checks, and Windows/Linux host builds remain pending.

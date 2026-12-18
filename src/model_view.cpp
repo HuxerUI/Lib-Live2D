@@ -1,25 +1,32 @@
 #include "model_internal.h"
 
 #include <huxerui/huxerui.h>
+
 #include <algorithm>
 #include <cmath>
 #include <stdexcept>
-#include <set>
 
 namespace huxerui::live2d {
 namespace {
 
-struct Output {
+struct SessionCell {
   ModelAsset asset;
+  SessionMode mode = SessionMode::ExternalTexture;
+  std::uint64_t blink_seed = 0;
+  ModelSession session;
+};
+
+struct ViewOutput {
+  ModelSession session;
   std::shared_ptr<ExternalTexture> texture;
-  bool operator==(const Output&) const = default;
+  bool operator==(const ViewOutput&) const = default;
 };
 
 struct Host {
   class Extension;
-  ModelAsset asset;
-  ModelOptions options;
-  State<Output> output;
+  ModelSession session;
+  ModelViewOptions options;
+  State<ViewOutput> output;
   State<std::uint64_t> notification;
   TaskScope tasks;
   EventEmitter events;
@@ -28,26 +35,23 @@ struct Host {
 
 class Host::Extension final : public NodeExtension {
 public:
-  Extension(ViewNode& node, const Host& host) : output_(host.output), tasks_(host.tasks) { Update(node, host); }
+  Extension(ViewNode& node, const Host& host)
+      : output_(host.output), notification_(host.notification), tasks_(host.tasks) {
+    Update(node, host);
+  }
 
-  ~Extension() override { preparation_.Cancel(); }
+  ~Extension() override { DetachDriver(); }
 
   void Update(ViewNode&, const Host& host) {
-    if (!binding_ || asset_ != host.asset || options_.controller != host.options.controller) {
-      auto control = detail::Access::Control(*host.options.controller);
-      if (auto existing = control->binding.lock(); existing && existing != binding_) {
-        throw std::logic_error("A Live2D controller can attach to only one ModelView");
-      }
-      preparation_.Cancel();
-      preparing_ = false;
-      binding_.reset();
-      asset_ = host.asset;
-      binding_ = std::make_shared<detail::Binding>();
-      binding_->wake = [notification = host.notification] { notification += 1; };
-      control->binding = binding_;
+    const bool session_changed = session_ != host.session || options_.drive != host.options.drive;
+    if (session_changed) {
+      DetachDriver();
+      session_ = host.session;
       connected_ = false;
+      ready_emitted_ = false;
       failure_emitted_ = false;
       advancing_ = false;
+      AttachDriver(host.options.drive);
     }
     options_ = host.options;
     events_ = host.events;
@@ -55,60 +59,110 @@ public:
   }
 
   FrameResult OnFrame(ViewNode&, const FrameInfo& frame) override {
-    if (binding_->failure.code != PlaybackErrorCode::None) {
+    if (!session_.HasValue()) return {};
+    const auto status = session_.Status();
+    if (status == SessionStatus::Closed) return {};
+    if (status == SessionStatus::Failed) {
       if (!failure_emitted_) {
         failure_emitted_ = true;
-        events_.Emit<ModelEvents::PlaybackFailed>(binding_->failure);
+        events_.Emit<ModelEvents::PlaybackFailed>(session_.LastError());
       }
       return {};
     }
-    if (bounds_.width <= 0 || bounds_.height <= 0) { advancing_ = false; return {}; }
-    if (!binding_->player) {
-      if (!preparing_) {
-        preparing_ = true;
-        preparation_ = tasks_.Launch(PreparePlayer(detail::Access::Data(asset_), binding_));
+    if (status == SessionStatus::Preparing) return {.needs_frame = true};
+
+    if (options_.drive == DriveMode::External) {
+      auto texture = session_.Texture();
+      if (texture && !connected_) {
+        connected_ = true;
+        std::weak_ptr<int> alive = alive_;
+        tasks_.Post([alive, output = output_, session = session_, texture] {
+          if (!alive.expired()) output = ViewOutput{session, texture};
+        });
       }
-      return {.needs_frame = true};
+      if (texture && !ready_emitted_) {
+        ready_emitted_ = true;
+        events_.Emit<ModelEvents::Ready>();
+      }
+      return {};
     }
-    auto player = binding_->player;
-    auto prepared = player->Prepare();
-    if (prepared.code == PlaybackErrorCode::NotReady) return {.needs_frame = true};
-    if (prepared.code != PlaybackErrorCode::None) {
-      binding_->failure = std::move(prepared);
-      return {.needs_frame = true};
+
+    if (bounds_.width <= 0.0F || bounds_.height <= 0.0F) {
+      advancing_ = false;
+      return {};
     }
-    const bool animate = !options_.paused && options_.playback_rate > 0 && !frame.reduced_motion &&
-                         (options_.auto_blink || options_.auto_breath || player->IsAnimating());
+
+    auto impl = detail::Access::Session(session_);
+    {
+      std::lock_guard op_lock(impl->op_mutex);
+      if (impl->player) {
+        auto prepared = impl->player->Prepare();
+        if (prepared.code == PlaybackErrorCode::NotReady) return {.needs_frame = true};
+        if (prepared.code != PlaybackErrorCode::None) {
+          {
+            std::lock_guard state_lock(impl->state_mutex);
+            impl->failure = std::move(prepared);
+            impl->status = SessionStatus::Failed;
+          }
+          return {.needs_frame = true};
+        }
+      }
+    }
+
+    const bool has_before_physics = std::any_of(
+        options_.parameters.begin(), options_.parameters.end(),
+        [](const ParameterWrite& w) { return w.stage == ParameterStage::BeforePhysics && w.handle.IsValid(); });
+    const bool animate = !options_.paused && options_.playback_rate > 0.0F && !frame.reduced_motion &&
+                         (options_.auto_blink || options_.auto_breath || has_before_physics || session_.IsAnimating());
+
     if (dirty_ || animate) {
-      auto destination = Destination();
-      const auto canvas = asset_.Info().canvas;
-      const float scale = std::min(2.0F * std::max(destination.width / canvas.width,
-                                                destination.height / canvas.height),
-                                   4096.0F / std::max(canvas.width, canvas.height));
-      const Size pixels{std::max(1.0F, std::ceil(canvas.width * scale)),
-                        std::max(1.0F, std::ceil(canvas.height * scale))};
+      const float max_side = std::max(bounds_.width, bounds_.height);
+      const float scale = std::min(2.0F, 4096.0F / std::max(1.0F, max_side));
+      const int pixel_width = std::clamp(static_cast<int>(std::ceil(bounds_.width * scale)), 1, 4096);
+      const int pixel_height = std::clamp(static_cast<int>(std::ceil(bounds_.height * scale)), 1, 4096);
       const double elapsed = animate && advancing_
-                                 ? std::clamp(frame.delta_time, 0.0, 0.1) * options_.playback_rate : 0;
-      auto error = player->Render(pixels, elapsed, options_);
+                                 ? std::clamp(frame.delta_time, 0.0, 0.1) * options_.playback_rate
+                                 : 0.0;
+
+      const FrameOptions frame_options{
+          .evaluation = {
+              .auto_blink = options_.auto_blink,
+              .auto_breath = options_.auto_breath,
+              .stabilize_physics = false,
+              .ignore_invalid_handles = true,
+              .parameters = options_.parameters,
+              .parts = options_.parts,
+          },
+          .camera = options_.camera,
+          .clear_color = options_.clear_color,
+      };
+      auto error = session_.Render(pixel_width, pixel_height, elapsed, frame_options);
       if (error.code != PlaybackErrorCode::None) {
-        binding_->failure = std::move(error);
-        return {.needs_frame = true};
+        if (!failure_emitted_) {
+          failure_emitted_ = true;
+          events_.Emit<ModelEvents::PlaybackFailed>(std::move(error));
+        }
+        return {};
       }
       dirty_ = false;
       if (!connected_) {
         connected_ = true;
-        std::weak_ptr<detail::Binding> alive = binding_;
-        tasks_.Post([alive, output = output_, asset = asset_, texture = player->Texture()] {
-          if (!alive.expired()) output = Output{asset, texture};
+        std::weak_ptr<int> alive = alive_;
+        auto texture = session_.Texture();
+        tasks_.Post([alive, output = output_, session = session_, texture] {
+          if (!alive.expired()) output = ViewOutput{session, texture};
         });
       }
-      if (!binding_->ready) {
-        binding_->ready = true;
+      if (!ready_emitted_) {
+        ready_emitted_ = true;
         events_.Emit<ModelEvents::Ready>();
       }
     }
+
     advancing_ = animate;
-    for (auto event : player->TakeFinished()) events_.Emit<ModelEvents::MotionFinished>(event);
+    for (auto event : session_.TakeFinishedMotions()) {
+      events_.Emit<ModelEvents::MotionFinished>(event);
+    }
     return {.needs_frame = animate};
   }
 
@@ -116,14 +170,16 @@ public:
     if (bounds_ != node.ContentBounds()) {
       bounds_ = node.ContentBounds();
       dirty_ = true;
-      std::weak_ptr<detail::Binding> alive = binding_;
-      tasks_.Post([alive] { if (auto binding = alive.lock()) binding->wake(); });
+      std::weak_ptr<int> alive = alive_;
+      tasks_.Post([alive, notification = notification_] {
+        if (!alive.expired()) notification += 1;
+      });
     }
     return PaintInvalidation::None;
   }
 
   bool HitTest(ViewNode& node, Point position) const override {
-    return node.IsEnabled() && binding_->ready && Contains(bounds_, position);
+    return node.IsEnabled() && ready_emitted_ && Contains(bounds_, position);
   }
 
   PointerResult OnPointer(ViewNode&, const PointerEvent& event) override {
@@ -134,17 +190,18 @@ public:
     }
     if (pointer_ != event.pointer_id) return PointerResult::Ignored;
     if (event.type == PointerEventType::Cancel ||
-        std::hypot(event.position.x - down_.x, event.position.y - down_.y) > 8) {
+        std::hypot(event.position.x - down_.x, event.position.y - down_.y) > 8.0F) {
       pointer_.reset();
       return PointerResult::Ignored;
     }
     if (event.type == PointerEventType::Up) {
       pointer_.reset();
-      const auto destination = Destination();
-      if (binding_->ready && binding_->failure.code == PlaybackErrorCode::None &&
-          Contains(bounds_, event.position) && Contains(destination, event.position)) {
-        const auto name = binding_->player->Hit({(event.position.x - destination.x) / destination.width,
-                                               (event.position.y - destination.y) / destination.height});
+      if (ready_emitted_ && !failure_emitted_ && Contains(bounds_, event.position) &&
+          bounds_.width > 0.0F && bounds_.height > 0.0F) {
+        const Point normalized{
+            (event.position.x - bounds_.x) / bounds_.width,
+            (event.position.y - bounds_.y) / bounds_.height};
+        const auto name = session_.HitTest(normalized, {bounds_.width, bounds_.height}, options_.camera);
         if (!name.empty()) events_.Emit<ModelEvents::HitAreaTapped>(name);
       }
     }
@@ -152,38 +209,51 @@ public:
   }
 
 private:
-  static Task<void> PreparePlayer(std::shared_ptr<const detail::AssetData> asset,
-                                  std::weak_ptr<detail::Binding> alive) {
-    auto created = co_await detail::CreatePlayerAsync(std::move(asset));
-    if (auto binding = alive.lock()) {
-      if (created.Succeeded()) binding->player = std::move(created).Value();
-      else binding->failure = created.Error();
-      binding->wake();
+  void AttachDriver(DriveMode drive) {
+    if (!session_.HasValue()) return;
+    auto impl = detail::Access::Session(session_);
+    std::weak_ptr<int> alive = alive_;
+    std::function<void()> wake = [alive, tasks = tasks_, notification = notification_] {
+      tasks.Post([alive, notification] {
+        if (!alive.expired()) notification += 1;
+      });
+    };
+    std::lock_guard state_lock(impl->state_mutex);
+    if (drive == DriveMode::ViewFrame) {
+      if (impl->view_frame_driver && impl->view_frame_driver != this) {
+        throw std::logic_error("A Live2D ModelSession can have at most one DriveMode::ViewFrame ModelView");
+      }
+      impl->view_frame_driver = this;
+      impl->wake_owner = this;
+      impl->wake = std::move(wake);
+    } else if (!impl->wake) {
+      impl->wake_owner = this;
+      impl->wake = std::move(wake);
     }
   }
 
-  TaskHandle preparation_;
-  bool preparing_ = false;
+  void DetachDriver() {
+    if (!session_.HasValue()) return;
+    auto impl = detail::Access::Session(session_);
+    std::lock_guard state_lock(impl->state_mutex);
+    if (impl->view_frame_driver == this) {
+      impl->view_frame_driver = nullptr;
+    }
+    if (impl->wake_owner == this) {
+      impl->wake_owner = nullptr;
+      impl->wake = {};
+    }
+  }
 
   static bool Contains(Rect rect, Point point) {
     return point.x >= rect.x && point.y >= rect.y && point.x < rect.x + rect.width && point.y < rect.y + rect.height;
   }
-  Rect Destination() const {
-    if (options_.fit == ImageFit::Fill) return bounds_;
-    const auto canvas = asset_.Info().canvas;
-    float scale = options_.fit == ImageFit::Cover
-                      ? std::max(bounds_.width / canvas.width, bounds_.height / canvas.height)
-                      : std::min(bounds_.width / canvas.width, bounds_.height / canvas.height);
-    if (options_.fit == ImageFit::None) scale = 1;
-    if (options_.fit == ImageFit::ScaleDown) scale = std::min(scale, 1.0F);
-    const float width = canvas.width * scale, height = canvas.height * scale;
-    return {bounds_.x + (bounds_.width - width) / 2, bounds_.y + (bounds_.height - height) / 2, width, height};
-  }
 
-  ModelAsset asset_;
-  ModelOptions options_;
-  std::shared_ptr<detail::Binding> binding_;
-  State<Output> output_;
+  std::shared_ptr<int> alive_ = std::make_shared<int>(0);
+  ModelSession session_;
+  ModelViewOptions options_;
+  State<ViewOutput> output_;
+  State<std::uint64_t> notification_;
   TaskScope tasks_;
   EventEmitter events_;
   Rect bounds_{};
@@ -191,43 +261,98 @@ private:
   Point down_{};
   bool dirty_ = true;
   bool connected_ = false;
+  bool ready_emitted_ = false;
   bool failure_emitted_ = false;
   bool advancing_ = false;
 };
 
 } // namespace
 
-[[huxerui::composable]]
-View ModelView(ModelAsset asset, ModelOptions configuration) {
-  auto options = configuration;
-  const ModelController default_controller = UseState(ModelController{});
-  if (!options.controller) options.controller = default_controller;
-  if (!asset.HasValue()) throw std::invalid_argument("ModelView requires a loaded asset");
-  if (!std::isfinite(options.playback_rate) || options.playback_rate < 0 || options.playback_rate > 8) {
-    throw std::invalid_argument("Live2D playback rate must be between zero and eight");
-  }
-  std::set<std::string> parameter_ids;
-  for (const auto& parameter : options.parameters) {
-    if (!std::isfinite(parameter.value) || !std::isfinite(parameter.weight) ||
-        parameter.weight < 0 || parameter.weight > 1 || !parameter_ids.insert(parameter.id).second ||
-        std::none_of(asset.Info().parameters.begin(), asset.Info().parameters.end(),
-                     [&](const auto& info) { return info.id == parameter.id; })) {
-      throw std::invalid_argument("Invalid Live2D parameter input");
+ModelSession UseModelSession(ModelAsset asset, SessionOptions options) {
+  auto cell_state = UseState(std::make_shared<SessionCell>());
+  const std::shared_ptr<SessionCell> cell = cell_state;
+  auto tasks = UseTaskScope();
+
+  if (cell->asset != asset || cell->mode != options.mode || cell->blink_seed != options.initial_reset.blink_seed) {
+    cell->asset = asset;
+    cell->mode = options.mode;
+    cell->blink_seed = options.initial_reset.blink_seed;
+    if (asset.HasValue()) {
+      auto impl = std::make_shared<detail::SessionImpl>();
+      impl->asset = asset;
+      impl->options = options;
+      impl->status = SessionStatus::Preparing;
+      cell->session = detail::Access::MakeSession(std::move(impl));
+    } else {
+      cell->session = ModelSession{};
     }
   }
-  auto output = UseState(Output{});
+  const ModelSession active = cell->session;
+
+  Lifecycle([tasks, asset, options, active] {
+    if (!active.HasValue()) return std::function<void()>([] {});
+    auto impl = detail::Access::Session(active);
+    auto handle = tasks.Launch([impl, asset, options]() -> Task<void> {
+      auto created = co_await detail::CreatePlayerAsync(detail::Access::Asset(asset), options);
+      std::function<void()> wake;
+      {
+        std::lock_guard op_lock(impl->op_mutex);
+        std::lock_guard state_lock(impl->state_mutex);
+        if (impl->status != SessionStatus::Preparing) co_return;
+        if (created.Succeeded()) {
+          impl->player = std::move(created).Value();
+          impl->texture = impl->player->Texture();
+          impl->status = SessionStatus::Ready;
+        } else {
+          impl->failure = created.Error();
+          impl->status = SessionStatus::Failed;
+        }
+        wake = impl->wake;
+      }
+      if (wake) wake();
+    });
+    return std::function<void()>([handle, active]() mutable {
+      handle.Cancel();
+      active.Close();
+    });
+  }, asset, options.mode, options.initial_reset.blink_seed);
+
+  return active;
+}
+
+[[huxerui::composable]]
+View ModelView(ModelSession session, ModelViewOptions options) {
+  if (!session.HasValue()) throw std::invalid_argument("ModelView requires a non-empty ModelSession");
+  if (session.Mode() != SessionMode::ExternalTexture) {
+    throw std::invalid_argument("ModelView requires a ModelSession created in SessionMode::ExternalTexture");
+  }
+  if (!std::isfinite(options.playback_rate) || options.playback_rate < 0.0F || options.playback_rate > 8.0F) {
+    throw std::invalid_argument("Live2D playback rate must be finite and between zero and eight");
+  }
+  detail::ValidateCamera(options.camera);
+  detail::ValidateEvaluation(session.Asset(), {
+      .auto_blink = options.auto_blink,
+      .auto_breath = options.auto_breath,
+      .parameters = options.parameters,
+      .parts = options.parts,
+  });
+
+  auto output = UseState(ViewOutput{});
   auto notification = UseState(std::uint64_t{0});
   auto tasks = UseTaskScope();
   auto events = UseEvents();
-  const Output current = output;
-  View content = current.asset == asset && current.texture
-                     ? View(Image(current.texture).Fit(options.fit))
-                     : View(Spacer().With(Frame{.width = asset.Info().canvas.width, .height = asset.Info().canvas.height}));
+
+  const ViewOutput current = output;
+  const auto canvas = session.Asset().Info().canvas;
+  const ImageFit image_fit = options.drive == DriveMode::ViewFrame ? ImageFit::Fill : options.camera.fit;
+  View content = current.session == session && current.texture
+                     ? View(Image(current.texture).Fit(image_fit))
+                     : View(Spacer().With(Frame{.width = canvas.width, .height = canvas.height}));
   return Stack {
     content,
   }.With(
       Align(HorizontalAlignment::Stretch, VerticalAlignment::Stretch),
-      Host{asset, options, output, notification, tasks, events, notification}
+      Host{std::move(session), std::move(options), output, notification, tasks, events, notification}
   );
 }
 
