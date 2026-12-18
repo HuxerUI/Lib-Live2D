@@ -53,8 +53,9 @@ Out of scope: camera/mic capture, face/pose inference, audio decoding/FFT lip-sy
 
 - `CubismLifecycleMutex`: guards Cubism framework startup/shutdown and load-time `CubismIdManager` interning (never acquired in per-frame rendering).
 - Per-session `SessionMutex`: serializes mutable operations on one `ModelSession`; `Status()`, `LastError()`, and `Texture()` are safely readable across threads.
-- `AndroidEglMutex`: serializes Android's shared `EGLContext` across `PrepareGlContextAsync` and `GlSurface` operations.
-- `D3dContextMutex`: serializes Windows shared `ID3D11DeviceContext` submissions.
+- `AndroidEglMutex`: serializes Android's shared `EGLContext` across `PreparePlatformSurfaceAsync` and `GlSurface` operations.
+- `D3dContextMutex`: serializes Windows shared `ID3D11Device` / `ID3D11DeviceContext` across `PreparePlatformSurfaceAsync` and `D3dSurface` operations.
+- Shared Native graphics contexts (Windows D3D11, macOS/iOS Metal, Android EGL, Linux GDK/headless EGL) are retained on `CubismGraphicsContext(runtime)` so switching characters reuses compiled shaders instead of rebuilding them; Windows, macOS, iOS, and Android run asynchronous shader/device preparation on a per-context `WorkerSequence`.
 
 ## Platform Matrix
 

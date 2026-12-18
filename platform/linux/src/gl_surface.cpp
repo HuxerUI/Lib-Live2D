@@ -45,10 +45,27 @@ public:
       throw std::runtime_error(message);
     }
   }
-  ~GdkContext() { g_object_unref(context); }
+  ~GdkContext();
   GdkGLContext* context = nullptr;
   bool glew_ready = false;
 };
+
+#if defined(LIVE2D_LINUX_HEADLESS_EGL)
+class HeadlessEglContext;
+#endif
+
+struct LinuxGraphicsContext {
+  std::shared_ptr<GdkContext> gdk;
+#if defined(LIVE2D_LINUX_HEADLESS_EGL)
+  std::shared_ptr<HeadlessEglContext> egl;
+#endif
+};
+
+std::shared_ptr<LinuxGraphicsContext> AcquireLinuxGraphicsContext(const std::shared_ptr<void>& runtime) {
+  auto& shared = CubismGraphicsContext(runtime);
+  if (!shared) shared = std::make_shared<LinuxGraphicsContext>();
+  return std::static_pointer_cast<LinuxGraphicsContext>(shared);
+}
 
 class CurrentGdkContext {
 public:
@@ -76,21 +93,25 @@ private:
   GdkGLContext* previous_;
 };
 
-std::shared_ptr<GdkContext> AcquireGdkContext() {
+GdkContext::~GdkContext() {
+  try {
+    CurrentGdkContext current(*this);
+    Renderer::StaticRelease();
+  } catch (...) {}
+  g_object_unref(context);
+}
+
+std::shared_ptr<GdkContext> AcquireGdkContext(const std::shared_ptr<void>& runtime) {
   std::lock_guard lock(CubismLifecycleMutex());
-  static std::weak_ptr<GdkContext> shared;
-  auto context = shared.lock();
-  if (!context) {
-    context = std::make_shared<GdkContext>();
-    shared = context;
-  }
-  return context;
+  auto graphics = AcquireLinuxGraphicsContext(runtime);
+  if (!graphics->gdk) graphics->gdk = std::make_shared<GdkContext>();
+  return graphics->gdk;
 }
 
 class GdkGlSurface final : public PlatformSurface {
 public:
   GdkGlSurface(const AssetImpl& asset, NativeModel& model, SessionMode mode)
-      : context_(AcquireGdkContext()),
+      : context_(AcquireGdkContext(asset.runtime)),
         model_(model),
         mailbox_(mode == SessionMode::ExternalTexture ? std::make_shared<Mailbox>(asset.info.canvas) : nullptr) {
     CurrentGdkContext current(*context_);
@@ -206,7 +227,6 @@ private:
     if (target_) glDeleteTextures(1, &target_);
     if (framebuffer_) glDeleteFramebuffers(1, &framebuffer_);
     if (vertex_array_) glDeleteVertexArrays(1, &vertex_array_);
-    if (context_.use_count() == 1) Renderer::StaticRelease();
   }
 
   std::shared_ptr<GdkContext> context_;
@@ -267,11 +287,7 @@ public:
     }
   }
 
-  ~HeadlessEglContext() {
-    if (context != EGL_NO_CONTEXT) eglDestroyContext(display, context);
-    if (surface != EGL_NO_SURFACE) eglDestroySurface(display, surface);
-    if (display != EGL_NO_DISPLAY) eglTerminate(display);
-  }
+  ~HeadlessEglContext();
 
   std::mutex egl_mutex;
   EGLDisplay display = EGL_NO_DISPLAY;
@@ -312,21 +328,27 @@ private:
   EGLSurface prev_draw_, prev_read_;
 };
 
-std::shared_ptr<HeadlessEglContext> AcquireHeadlessEgl() {
+HeadlessEglContext::~HeadlessEglContext() {
+  try {
+    CurrentHeadlessEgl current(*this);
+    Renderer::StaticRelease();
+  } catch (...) {}
+  if (context != EGL_NO_CONTEXT) eglDestroyContext(display, context);
+  if (surface != EGL_NO_SURFACE) eglDestroySurface(display, surface);
+  if (display != EGL_NO_DISPLAY) eglTerminate(display);
+}
+
+std::shared_ptr<HeadlessEglContext> AcquireHeadlessEgl(const std::shared_ptr<void>& runtime) {
   std::lock_guard lock(CubismLifecycleMutex());
-  static std::weak_ptr<HeadlessEglContext> shared;
-  auto ctx = shared.lock();
-  if (!ctx) {
-    ctx = std::make_shared<HeadlessEglContext>();
-    shared = ctx;
-  }
-  return ctx;
+  auto graphics = AcquireLinuxGraphicsContext(runtime);
+  if (!graphics->egl) graphics->egl = std::make_shared<HeadlessEglContext>();
+  return graphics->egl;
 }
 
 class EglHeadlessSurface final : public PlatformSurface {
 public:
   EglHeadlessSurface(const AssetImpl& asset, NativeModel& model)
-      : context_(AcquireHeadlessEgl()), model_(model) {
+      : context_(AcquireHeadlessEgl(asset.runtime)), model_(model) {
     CurrentHeadlessEgl current(*context_);
     try {
       model_.CreateRenderer(1, 1);
@@ -435,7 +457,6 @@ private:
     if (target_) glDeleteTextures(1, &target_);
     if (framebuffer_) glDeleteFramebuffers(1, &framebuffer_);
     if (vertex_array_) glDeleteVertexArrays(1, &vertex_array_);
-    if (context_.use_count() == 1) Renderer::StaticRelease();
   }
 
   std::shared_ptr<HeadlessEglContext> context_;
@@ -451,6 +472,11 @@ private:
 #endif
 
 } // namespace
+
+Task<void> PreparePlatformSurfaceAsync(std::shared_ptr<void>) {
+  // GDK GL context creation and activation stay on the GTK main thread; contexts are reused via CubismGraphicsContext.
+  co_return;
+}
 
 std::unique_ptr<PlatformSurface> CreatePlatformSurface(
     const AssetImpl& asset, NativeModel& model, SessionMode mode) {

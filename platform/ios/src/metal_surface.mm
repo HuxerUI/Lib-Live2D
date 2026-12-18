@@ -14,33 +14,63 @@ namespace {
 using Mailbox = huxerui::ios::MetalTexture;
 using Renderer = cubism::Rendering::CubismRenderer_Metal;
 
-std::mutex& MetalDeviceMutex() {
-  static std::mutex mutex;
-  return mutex;
+struct Context {
+  ~Context() {
+    @autoreleasepool {
+      if (device) cubism::Rendering::CubismDeviceInfo_Metal::ReleaseAllDeviceInfo();
+    }
+  }
+
+  std::mutex device_mutex;
+  WorkerSequence preparation;
+  bool prepared = false;
+  id<MTLDevice> device = nil;
+  id<MTLCommandQueue> queue = nil;
+};
+
+std::shared_ptr<Context> AcquireContext(const std::shared_ptr<void>& runtime) {
+  std::lock_guard lock(CubismLifecycleMutex());
+  auto& shared = CubismGraphicsContext(runtime);
+  if (!shared) shared = std::make_shared<Context>();
+  return std::static_pointer_cast<Context>(shared);
 }
 
-std::size_t& MetalSurfaceCount() {
-  static std::size_t count = 0;
-  return count;
+void EnsurePreparedLocked(Context& context) {
+  if (context.prepared) return;
+  if (!context.device) {
+    context.device = MTLCreateSystemDefaultDevice();
+    if (!context.device) throw std::runtime_error("No Metal device is available");
+  }
+  if (!context.queue) {
+    context.queue = [context.device newCommandQueue];
+    if (!context.queue) throw std::runtime_error("Cannot create a Metal command queue");
+  }
+  auto* device_info = cubism::Rendering::CubismDeviceInfo_Metal::GetDeviceInfo(context.device);
+  if (!device_info || !device_info->GetShader()) {
+    cubism::Rendering::CubismDeviceInfo_Metal::ReleaseDeviceInfo(context.device);
+    throw std::runtime_error("Cannot initialize embedded Cubism Metal shaders");
+  }
+  context.prepared = true;
 }
 
 class MetalSurface final : public PlatformSurface {
 public:
   MetalSurface(const AssetImpl& asset, NativeModel& model, SessionMode mode)
-      : model_(model),
+      : context_(AcquireContext(asset.runtime)),
+        model_(model),
         mailbox_(mode == SessionMode::ExternalTexture ? std::make_shared<Mailbox>(asset.info.canvas) : nullptr) {
     @autoreleasepool {
-      device_ = MTLCreateSystemDefaultDevice();
-      if (!device_) throw std::runtime_error("No Metal device is available");
-      queue_ = [device_ newCommandQueue];
-      if (!queue_) throw std::runtime_error("Cannot create a Metal command queue");
+      {
+        std::lock_guard lock(context_->device_mutex);
+        EnsurePreparedLocked(*context_);
+      }
 
       NSMutableArray<id<MTLTexture>>* textures = [NSMutableArray array];
       for (const auto& decoded : asset.images) {
         auto* descriptor = [MTLTextureDescriptor texture2DDescriptorWithPixelFormat:MTLPixelFormatRGBA8Unorm
             width:decoded.width height:decoded.height mipmapped:NO];
         descriptor.usage = MTLTextureUsageShaderRead;
-        id<MTLTexture> texture = [device_ newTextureWithDescriptor:descriptor];
+        id<MTLTexture> texture = [context_->device newTextureWithDescriptor:descriptor];
         if (!texture) throw std::runtime_error("Cannot allocate model texture");
         [texture replaceRegion:MTLRegionMake2D(0, 0, decoded.width, decoded.height) mipmapLevel:0
                      withBytes:decoded.rgba.data() bytesPerRow:static_cast<NSUInteger>(decoded.width) * 4];
@@ -49,16 +79,9 @@ public:
       textures_ = textures;
 
       {
-        std::lock_guard lock(MetalDeviceMutex());
-        Renderer::SetConstantSettings(device_);
+        std::lock_guard lock(context_->device_mutex);
+        Renderer::SetConstantSettings(context_->device);
         model_.CreateRenderer(1, 1);
-        auto* device_info = cubism::Rendering::CubismDeviceInfo_Metal::GetDeviceInfo(device_);
-        if (!device_info || !device_info->GetShader()) {
-          model_.DeleteRenderer();
-          if (MetalSurfaceCount() == 0) cubism::Rendering::CubismDeviceInfo_Metal::ReleaseAllDeviceInfo();
-          throw std::runtime_error("Cannot initialize embedded Cubism Metal shaders");
-        }
-        ++MetalSurfaceCount();
       }
 
       auto* renderer = model_.GetRenderer<Renderer>();
@@ -69,9 +92,8 @@ public:
 
   ~MetalSurface() override {
     {
-      std::lock_guard lock(MetalDeviceMutex());
+      std::lock_guard lock(context_->device_mutex);
       model_.DeleteRenderer();
-      if (--MetalSurfaceCount() == 0) cubism::Rendering::CubismDeviceInfo_Metal::ReleaseAllDeviceInfo();
     }
     if (mailbox_) mailbox_->Finish();
   }
@@ -91,13 +113,13 @@ public:
             width:width height:height mipmapped:NO];
         descriptor.usage = MTLTextureUsageRenderTarget | MTLTextureUsageShaderRead;
         descriptor.storageMode = MTLStorageModeShared;
-        target_ = [device_ newTextureWithDescriptor:descriptor];
+        target_ = [context_->device newTextureWithDescriptor:descriptor];
         if (!target_) return {PlaybackErrorCode::BackendFailed, "Cannot allocate the Metal render target"};
         auto* depth_desc = [MTLTextureDescriptor texture2DDescriptorWithPixelFormat:MTLPixelFormatDepth32Float
             width:width height:height mipmapped:NO];
         depth_desc.usage = MTLTextureUsageRenderTarget;
         depth_desc.storageMode = MTLStorageModePrivate;
-        depth_target_ = [device_ newTextureWithDescriptor:depth_desc];
+        depth_target_ = [context_->device newTextureWithDescriptor:depth_desc];
         if (!depth_target_) return {PlaybackErrorCode::BackendFailed, "Cannot allocate the Metal depth target"};
         model.SetRenderTargetSize(static_cast<cubism::csmUint32>(width), static_cast<cubism::csmUint32>(height));
       }
@@ -116,7 +138,7 @@ public:
       pass.depthAttachment.storeAction = MTLStoreActionDontCare;
       pass.depthAttachment.clearDepth = 1.0;
 
-      id<MTLCommandBuffer> command = [queue_ commandBuffer];
+      id<MTLCommandBuffer> command = [context_->queue commandBuffer];
       if (!command) return {PlaybackErrorCode::BackendFailed, "Cannot create a Metal command buffer"};
 
       auto* renderer = model.GetRenderer<Renderer>();
@@ -175,10 +197,9 @@ public:
   }
 
 private:
+  std::shared_ptr<Context> context_;
   NativeModel& model_;
   std::shared_ptr<Mailbox> mailbox_;
-  id<MTLDevice> device_;
-  id<MTLCommandQueue> queue_;
   id<MTLTexture> target_;
   id<MTLTexture> depth_target_;
   NSArray<id<MTLTexture>>* textures_;
@@ -188,6 +209,19 @@ private:
 };
 
 } // namespace
+
+Task<void> PreparePlatformSurfaceAsync(std::shared_ptr<void> runtime) {
+  auto context = AcquireContext(runtime);
+  auto lease = std::make_shared<WorkerRuntimeLease>();
+  lease->runtime = std::move(runtime);
+  co_await context->preparation.Run([lease, context](std::stop_token stop) {
+    @autoreleasepool {
+      if (stop.stop_requested()) return;
+      std::lock_guard lock(context->device_mutex);
+      EnsurePreparedLocked(*context);
+    }
+  });
+}
 
 std::unique_ptr<PlatformSurface> CreatePlatformSurface(
     const AssetImpl& asset, NativeModel& model, SessionMode mode) {

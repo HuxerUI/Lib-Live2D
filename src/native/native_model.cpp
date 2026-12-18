@@ -593,8 +593,8 @@ public:
 
   Task<void> PrepareAsync() {
     if (mode_ == SessionMode::SimulationOnly) co_return;
-#if defined(__ANDROID__) && defined(LIVE2D_BUILD_GPU_BACKENDS)
-    co_await PrepareGlContextAsync(asset_->runtime);
+#if defined(LIVE2D_BUILD_GPU_BACKENDS)
+    co_await PreparePlatformSurfaceAsync(asset_->runtime);
 #endif
     surface_ = CreatePlatformSurface(*asset_, *model_, mode_);
     co_return;

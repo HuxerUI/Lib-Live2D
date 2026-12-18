@@ -2,6 +2,7 @@
 
 #include "model_internal.h"
 
+#include <huxerui/task.h>
 #include <CubismModelSettingJson.hpp>
 #include <Model/CubismUserModel.hpp>
 #include <Motion/CubismMotion.hpp>
@@ -91,9 +92,16 @@ public:
       std::span<std::byte> destination, std::size_t bytes_per_row, int& out_width, int& out_height) const = 0;
 };
 
-#if defined(__ANDROID__)
-Task<void> PrepareGlContextAsync(std::shared_ptr<void> runtime);
-#endif
+struct WorkerRuntimeLease {
+  std::shared_ptr<void> runtime;
+  ~WorkerRuntimeLease() {
+    // Serialize the last worker release with acquisition of the next Cubism runtime.
+    std::lock_guard lock(CubismLifecycleMutex());
+    runtime.reset();
+  }
+};
+
+Task<void> PreparePlatformSurfaceAsync(std::shared_ptr<void> runtime);
 
 std::unique_ptr<PlatformSurface> CreatePlatformSurface(
     const AssetImpl& asset, NativeModel& model, SessionMode mode);

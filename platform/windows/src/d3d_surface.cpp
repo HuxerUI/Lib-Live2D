@@ -19,37 +19,51 @@ void Check(HRESULT result, const char* operation) {
   if (FAILED(result)) throw std::runtime_error(operation);
 }
 
-struct Device {
-  Device() {
-    const D3D_FEATURE_LEVEL levels[]{D3D_FEATURE_LEVEL_11_0};
-    HRESULT hr = D3D11CreateDevice(nullptr, D3D_DRIVER_TYPE_HARDWARE, nullptr, D3D11_CREATE_DEVICE_BGRA_SUPPORT,
-                                   levels, 1, D3D11_SDK_VERSION, &device, nullptr, &context);
-    if (FAILED(hr)) {
-      hr = D3D11CreateDevice(nullptr, D3D_DRIVER_TYPE_WARP, nullptr, D3D11_CREATE_DEVICE_BGRA_SUPPORT,
-                             levels, 1, D3D11_SDK_VERSION, &device, nullptr, &context);
-    }
-    Check(hr, "Cannot create a D3D11 device");
+struct Context {
+  ~Context() {
+    if (device) cubism::Rendering::CubismDeviceInfo_D3D11::ReleaseAllDeviceInfo();
   }
+
   std::mutex context_mutex;
+  WorkerSequence preparation;
+  bool prepared = false;
   ComPtr<ID3D11Device> device;
   ComPtr<ID3D11DeviceContext> context;
 };
 
-std::shared_ptr<Device> AcquireDevice() {
+std::shared_ptr<Context> AcquireContext(const std::shared_ptr<void>& runtime) {
   std::lock_guard lock(CubismLifecycleMutex());
-  static std::weak_ptr<Device> shared;
-  auto device = shared.lock();
-  if (!device) {
-    device = std::make_shared<Device>();
-    shared = device;
+  auto& shared = CubismGraphicsContext(runtime);
+  if (!shared) shared = std::make_shared<Context>();
+  return std::static_pointer_cast<Context>(shared);
+}
+
+void EnsurePreparedLocked(Context& context) {
+  if (context.prepared) return;
+  if (!context.device) {
+    const D3D_FEATURE_LEVEL levels[]{D3D_FEATURE_LEVEL_11_0};
+    HRESULT hr = D3D11CreateDevice(nullptr, D3D_DRIVER_TYPE_HARDWARE, nullptr, D3D11_CREATE_DEVICE_BGRA_SUPPORT,
+                                   levels, 1, D3D11_SDK_VERSION, &context.device, nullptr, &context.context);
+    if (FAILED(hr)) {
+      hr = D3D11CreateDevice(nullptr, D3D_DRIVER_TYPE_WARP, nullptr, D3D11_CREATE_DEVICE_BGRA_SUPPORT,
+                             levels, 1, D3D11_SDK_VERSION, &context.device, nullptr, &context.context);
+    }
+    Check(hr, "Cannot create a D3D11 device");
   }
-  return device;
+  auto* shaders = cubism::Rendering::CubismDeviceInfo_D3D11::GetDeviceInfo(context.device.Get())->GetShader();
+  for (cubism::csmUint32 index = 0; index < cubism::ShaderNames_Max; ++index) {
+    if (!shaders->GetVertexShader(index) || !shaders->GetPixelShader(index)) {
+      cubism::Rendering::CubismDeviceInfo_D3D11::ReleaseDeviceInfo(context.device.Get());
+      throw std::runtime_error("Cannot initialize Cubism D3D11 shaders");
+    }
+  }
+  context.prepared = true;
 }
 
 class D3dSurface final : public PlatformSurface {
 public:
   D3dSurface(const AssetImpl& asset, NativeModel& model, SessionMode mode)
-      : device_(AcquireDevice()), model_(model) {
+      : context_(AcquireContext(asset.runtime)), model_(model) {
     if (mode == SessionMode::ExternalTexture) {
 #if defined(HUXERUI_WINDOWS_7_COMPAT)
       throw std::runtime_error("D3D11 ExternalTexture is unavailable on Windows 7 compatibility builds; use PixelsOnly");
@@ -57,7 +71,8 @@ public:
       mailbox_ = std::make_shared<windows::D3D11Texture>(asset.info.canvas);
 #endif
     }
-    std::lock_guard lock(device_->context_mutex);
+    std::lock_guard lock(context_->context_mutex);
+    EnsurePreparedLocked(*context_);
     std::vector<ComPtr<ID3D11ShaderResourceView>> textures;
     for (const auto& image : asset.images) {
       D3D11_TEXTURE2D_DESC descriptor{};
@@ -70,22 +85,14 @@ public:
       descriptor.BindFlags = D3D11_BIND_SHADER_RESOURCE;
       const D3D11_SUBRESOURCE_DATA data{image.rgba.data(), static_cast<UINT>(image.width * 4), 0};
       ComPtr<ID3D11Texture2D> texture;
-      Check(device_->device->CreateTexture2D(&descriptor, &data, &texture), "Cannot upload a model texture to D3D11");
+      Check(context_->device->CreateTexture2D(&descriptor, &data, &texture), "Cannot upload a model texture to D3D11");
       ComPtr<ID3D11ShaderResourceView> view;
-      Check(device_->device->CreateShaderResourceView(texture.Get(), nullptr, &view), "Cannot create a D3D11 texture view");
+      Check(context_->device->CreateShaderResourceView(texture.Get(), nullptr, &view), "Cannot create a D3D11 texture view");
       textures.push_back(std::move(view));
     }
     textures_ = std::move(textures);
-    Renderer::SetConstantSettings(1, device_->device.Get());
+    Renderer::SetConstantSettings(1, context_->device.Get());
     model_.CreateRenderer(1, 1);
-    auto* shaders = cubism::Rendering::CubismDeviceInfo_D3D11::GetDeviceInfo(device_->device.Get())->GetShader();
-    for (cubism::csmUint32 index = 0; index < cubism::ShaderNames_Max; ++index) {
-      if (!shaders->GetVertexShader(index) || !shaders->GetPixelShader(index)) {
-        model_.DeleteRenderer();
-        if (device_.use_count() == 1) cubism::Rendering::CubismDeviceInfo_D3D11::ReleaseAllDeviceInfo();
-        throw std::runtime_error("Cannot initialize Cubism D3D11 shaders");
-      }
-    }
     auto* renderer = model_.GetRenderer<Renderer>();
     renderer->IsPremultipliedAlpha(false);
     for (std::size_t index = 0; index < textures_.size(); ++index) {
@@ -95,9 +102,8 @@ public:
 
   ~D3dSurface() override {
     {
-      std::lock_guard lock(device_->context_mutex);
+      std::lock_guard lock(context_->context_mutex);
       model_.DeleteRenderer();
-      if (device_.use_count() == 1) cubism::Rendering::CubismDeviceInfo_D3D11::ReleaseAllDeviceInfo();
     }
 #if !defined(HUXERUI_WINDOWS_7_COMPAT)
     if (mailbox_) mailbox_->Finish();
@@ -116,7 +122,7 @@ public:
       NativeModel& model, int pixel_width, int pixel_height, const Camera2D& camera,
       Color clear_color, bool publish_texture) override {
     try {
-      std::lock_guard lock(device_->context_mutex);
+      std::lock_guard lock(context_->context_mutex);
       const UINT width = static_cast<UINT>(pixel_width);
       const UINT height = static_cast<UINT>(pixel_height);
       if (rendered_width_ != pixel_width || rendered_height_ != pixel_height || !target_) {
@@ -132,8 +138,8 @@ public:
         descriptor.BindFlags = D3D11_BIND_RENDER_TARGET | D3D11_BIND_SHADER_RESOURCE;
         ComPtr<ID3D11Texture2D> target;
         ComPtr<ID3D11RenderTargetView> view;
-        Check(device_->device->CreateTexture2D(&descriptor, nullptr, &target), "Cannot allocate D3D11 render target");
-        Check(device_->device->CreateRenderTargetView(target.Get(), nullptr, &view), "Cannot create D3D11 target view");
+        Check(context_->device->CreateTexture2D(&descriptor, nullptr, &target), "Cannot allocate D3D11 render target");
+        Check(context_->device->CreateRenderTargetView(target.Get(), nullptr, &view), "Cannot create D3D11 target view");
         target_ = std::move(target);
         view_ = std::move(view);
         staging_.Reset();
@@ -145,7 +151,7 @@ public:
           clear_color.green * clear_color.alpha,
           clear_color.blue * clear_color.alpha,
           clear_color.alpha};
-      auto* context = device_->context.Get();
+      auto* context = context_->context.Get();
       auto* view = view_.Get();
       context->OMSetRenderTargets(1, &view, nullptr);
       context->ClearRenderTargetView(view, clear_rgba);
@@ -157,7 +163,7 @@ public:
       renderer->SetMvpMatrix(&projection);
       renderer->DrawModel();
       renderer->EndFrame();
-      Check(device_->device->GetDeviceRemovedReason(), "The D3D11 device was lost");
+      Check(context_->device->GetDeviceRemovedReason(), "The D3D11 device was lost");
       rendered_width_ = pixel_width;
       rendered_height_ = pixel_height;
 
@@ -181,7 +187,7 @@ public:
     }
     ValidatePixelBuffer(rendered_width_, rendered_height_, destination, bytes_per_row);
     try {
-      std::lock_guard lock(device_->context_mutex);
+      std::lock_guard lock(context_->context_mutex);
       if (!staging_) {
         D3D11_TEXTURE2D_DESC desc{};
         desc.Width = static_cast<UINT>(rendered_width_);
@@ -191,9 +197,9 @@ public:
         desc.SampleDesc.Count = 1;
         desc.Usage = D3D11_USAGE_STAGING;
         desc.CPUAccessFlags = D3D11_CPU_ACCESS_READ;
-        Check(device_->device->CreateTexture2D(&desc, nullptr, &staging_), "Cannot allocate D3D11 staging texture");
+        Check(context_->device->CreateTexture2D(&desc, nullptr, &staging_), "Cannot allocate D3D11 staging texture");
       }
-      auto* context = device_->context.Get();
+      auto* context = context_->context.Get();
       context->CopyResource(staging_.Get(), target_.Get());
       D3D11_MAPPED_SUBRESOURCE mapped{};
       Check(context->Map(staging_.Get(), 0, D3D11_MAP_READ, 0, &mapped), "Cannot map D3D11 staging texture");
@@ -217,7 +223,7 @@ public:
   }
 
 private:
-  std::shared_ptr<Device> device_;
+  std::shared_ptr<Context> context_;
   NativeModel& model_;
 #if !defined(HUXERUI_WINDOWS_7_COMPAT)
   std::shared_ptr<windows::D3D11Texture> mailbox_;
@@ -231,6 +237,17 @@ private:
 };
 
 } // namespace
+
+Task<void> PreparePlatformSurfaceAsync(std::shared_ptr<void> runtime) {
+  auto context = AcquireContext(runtime);
+  auto lease = std::make_shared<WorkerRuntimeLease>();
+  lease->runtime = std::move(runtime);
+  co_await context->preparation.Run([lease, context](std::stop_token stop) {
+    if (stop.stop_requested()) return;
+    std::lock_guard lock(context->context_mutex);
+    EnsurePreparedLocked(*context);
+  });
+}
 
 std::unique_ptr<PlatformSurface> CreatePlatformSurface(
     const AssetImpl& asset, NativeModel& model, SessionMode mode) {

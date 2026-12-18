@@ -15,14 +15,6 @@ namespace {
 using Renderer = cubism::Rendering::CubismRenderer_OpenGLES2;
 using Mailbox = huxerui::android::GlTexture;
 
-struct WorkerRuntimeLease {
-  std::shared_ptr<void> runtime;
-  ~WorkerRuntimeLease() {
-    std::lock_guard lock(CubismLifecycleMutex());
-    runtime.reset();
-  }
-};
-
 class Context {
 public:
   Context() {
@@ -241,7 +233,7 @@ private:
 
 } // namespace
 
-Task<void> PrepareGlContextAsync(std::shared_ptr<void> runtime) {
+Task<void> PreparePlatformSurfaceAsync(std::shared_ptr<void> runtime) {
   auto context = AcquireContext(runtime);
   auto lease = std::make_shared<WorkerRuntimeLease>();
   lease->runtime = std::move(runtime);
