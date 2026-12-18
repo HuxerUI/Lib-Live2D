@@ -32,11 +32,10 @@ if (LIVE2D_CUBISM_AVAILABLE)
     target_link_libraries(live2d_headless_session PRIVATE HuxerUI::Live2D HuxerUI::huxerui_static)
     target_compile_definitions(live2d_headless_session PRIVATE
             LIVE2D_TEST_MODEL_ROOT="${LIVE2D_TEST_WANKO}"
-            LIVE2D_TEST_MAO_ROOT="${LIVE2D_TEST_MAO}"
-            LIVE2D_HAS_GPU_BACKEND=$<IF:$<BOOL:${LIVE2D_BUILD_GPU_BACKENDS}>,1,0>)
+            LIVE2D_TEST_MAO_ROOT="${LIVE2D_TEST_MAO}")
     add_test(NAME live2d_headless_session COMMAND live2d_headless_session)
 
-    if (LIVE2D_BUILD_GPU_BACKENDS AND APPLE AND NOT IOS)
+    if (APPLE AND NOT IOS)
         # Plain CLI executable (no .app bundle!) running full HuxerUI UiTest + Metal rendering.
         add_executable(live2d_model_integration model_integration.cpp)
         target_compile_features(live2d_model_integration PRIVATE cxx_std_20)
@@ -47,9 +46,4 @@ if (LIVE2D_CUBISM_AVAILABLE)
         huxerui_enable_codegen(live2d_model_integration)
         add_test(NAME live2d_model_integration COMMAND live2d_model_integration)
     endif ()
-else ()
-    add_executable(live2d_stub_backend stub_backend_test.cpp)
-    target_compile_features(live2d_stub_backend PRIVATE cxx_std_20)
-    target_link_libraries(live2d_stub_backend PRIVATE HuxerUI::Live2D HuxerUI::huxerui_static)
-    add_test(NAME live2d_stub_backend COMMAND live2d_stub_backend)
 endif ()

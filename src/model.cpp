@@ -376,10 +376,6 @@ Result<ModelAsset, LoadError> LoadModel(const PackageSource& source, LoadLimits 
   detail::ValidateLimits(limits);
   const auto& impl = detail::Access::Source(source);
   if (!impl) throw std::invalid_argument("Live2D PackageSource is empty");
-#if defined(LIVE2D_BACKEND_AVAILABLE) && !LIVE2D_BACKEND_AVAILABLE
-  return LoadResult::Failure(
-      {LoadErrorCode::UnsupportedBackend, {}, "Live2D Cubism SDK was not available when HuxerUI::Live2D was built"});
-#endif
 
   if (const auto* file = std::get_if<detail::FileSource>(&impl->data)) {
     auto root = file->entry_file.Parent();
@@ -450,10 +446,6 @@ Task<Result<ModelAsset, LoadError>> LoadModelAsync(PackageSource source, LoadLim
   detail::ValidateLimits(limits);
   const auto impl = detail::Access::Source(source);
   if (!impl) throw std::invalid_argument("Live2D PackageSource is empty");
-#if defined(LIVE2D_BACKEND_AVAILABLE) && !LIVE2D_BACKEND_AVAILABLE
-  co_return LoadResult::Failure(
-      {LoadErrorCode::UnsupportedBackend, {}, "Live2D Cubism SDK was not available when HuxerUI::Live2D was built"});
-#endif
 
   if (const auto* file = std::get_if<detail::FileSource>(&impl->data)) {
     auto root = file->entry_file.Parent();

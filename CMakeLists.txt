@@ -10,10 +10,6 @@ endif ()
 
 project(huxerui_live2d VERSION 0.2.0 LANGUAGES NONE)
 
-option(LIVE2D_ALLOW_MISSING_SDK "Build stub returning UnsupportedBackend when Cubism SDK is missing" OFF)
-option(LIVE2D_BUILD_GPU_BACKENDS "Build built-in platform GPU surfaces" ON)
-option(LIVE2D_LINUX_HEADLESS_EGL "Enable displayless EGL surfaceless backend for PixelsOnly on Linux" ON)
-
 include("${CMAKE_CURRENT_SOURCE_DIR}/HuxerUIProject.cmake")
 
 if (NOT HUXERUI_LIBRARY_GRAPH_ONLY)
@@ -38,28 +34,26 @@ if (NOT HUXERUI_LIBRARY_GRAPH_ONLY)
                     "${CMAKE_CURRENT_SOURCE_DIR}/src/native/native_asset.cpp"
                     "${CMAKE_CURRENT_SOURCE_DIR}/src/native/native_model.cpp"
             )
-            if (LIVE2D_BUILD_GPU_BACKENDS)
-                if (ANDROID)
-                    file(GLOB_RECURSE LIBRARY_ANDROID_SOURCE_FILES CONFIGURE_DEPENDS
-                            "${CMAKE_CURRENT_SOURCE_DIR}/platform/android/src/main/cpp/*.cpp")
-                    list(APPEND LIBRARY_SOURCE_FILES ${LIBRARY_ANDROID_SOURCE_FILES})
-                elseif (WIN32)
-                    file(GLOB_RECURSE LIBRARY_WINDOWS_SOURCE_FILES CONFIGURE_DEPENDS
-                            "${CMAKE_CURRENT_SOURCE_DIR}/platform/windows/src/*.cpp")
-                    list(APPEND LIBRARY_SOURCE_FILES ${LIBRARY_WINDOWS_SOURCE_FILES})
-                elseif (CMAKE_SYSTEM_NAME STREQUAL "Linux")
-                    file(GLOB_RECURSE LIBRARY_LINUX_SOURCE_FILES CONFIGURE_DEPENDS
-                            "${CMAKE_CURRENT_SOURCE_DIR}/platform/linux/src/*.cpp")
-                    list(APPEND LIBRARY_SOURCE_FILES ${LIBRARY_LINUX_SOURCE_FILES})
-                elseif (IOS)
-                    file(GLOB_RECURSE LIBRARY_IOS_SOURCE_FILES CONFIGURE_DEPENDS
-                            "${CMAKE_CURRENT_SOURCE_DIR}/platform/ios/src/*.mm")
-                    list(APPEND LIBRARY_SOURCE_FILES ${LIBRARY_IOS_SOURCE_FILES})
-                elseif (APPLE)
-                    file(GLOB_RECURSE LIBRARY_MACOS_SOURCE_FILES CONFIGURE_DEPENDS
-                            "${CMAKE_CURRENT_SOURCE_DIR}/platform/macos/src/*.mm")
-                    list(APPEND LIBRARY_SOURCE_FILES ${LIBRARY_MACOS_SOURCE_FILES})
-                endif ()
+            if (ANDROID)
+                file(GLOB_RECURSE LIBRARY_ANDROID_SOURCE_FILES CONFIGURE_DEPENDS
+                        "${CMAKE_CURRENT_SOURCE_DIR}/platform/android/src/main/cpp/*.cpp")
+                list(APPEND LIBRARY_SOURCE_FILES ${LIBRARY_ANDROID_SOURCE_FILES})
+            elseif (WIN32)
+                file(GLOB_RECURSE LIBRARY_WINDOWS_SOURCE_FILES CONFIGURE_DEPENDS
+                        "${CMAKE_CURRENT_SOURCE_DIR}/platform/windows/src/*.cpp")
+                list(APPEND LIBRARY_SOURCE_FILES ${LIBRARY_WINDOWS_SOURCE_FILES})
+            elseif (CMAKE_SYSTEM_NAME STREQUAL "Linux")
+                file(GLOB_RECURSE LIBRARY_LINUX_SOURCE_FILES CONFIGURE_DEPENDS
+                        "${CMAKE_CURRENT_SOURCE_DIR}/platform/linux/src/*.cpp")
+                list(APPEND LIBRARY_SOURCE_FILES ${LIBRARY_LINUX_SOURCE_FILES})
+            elseif (IOS)
+                file(GLOB_RECURSE LIBRARY_IOS_SOURCE_FILES CONFIGURE_DEPENDS
+                        "${CMAKE_CURRENT_SOURCE_DIR}/platform/ios/src/*.mm")
+                list(APPEND LIBRARY_SOURCE_FILES ${LIBRARY_IOS_SOURCE_FILES})
+            elseif (APPLE)
+                file(GLOB_RECURSE LIBRARY_MACOS_SOURCE_FILES CONFIGURE_DEPENDS
+                        "${CMAKE_CURRENT_SOURCE_DIR}/platform/macos/src/*.mm")
+                list(APPEND LIBRARY_SOURCE_FILES ${LIBRARY_MACOS_SOURCE_FILES})
             endif ()
         endif ()
     endif ()

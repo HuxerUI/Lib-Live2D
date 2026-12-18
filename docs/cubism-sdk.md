@@ -19,7 +19,7 @@ To use an external copy of the same release, set these CMake cache variables (or
 | `LIVE2D_CUBISM_NATIVE_ROOT` | `.cache/cubism/CubismSdkForNative-5-r.5` |
 | `LIVE2D_CUBISM_WEB_ROOT` | `.cache/cubism/CubismSdkForWeb-5-r.5` |
 
-Downstream libraries (such as `Lib-AVKit`) can include `cmake/CubismProbe.cmake` for a read-only availability check (`LIVE2D_CUBISM_AVAILABLE` / `LIVE2D_CUBISM_REASON`) without triggering `FATAL_ERROR`, or pass `-DLIVE2D_ALLOW_MISSING_SDK=ON` to build a stub target whose loaders return `LoadErrorCode::UnsupportedBackend`. Pass `-DLIVE2D_BUILD_GPU_BACKENDS=OFF` for a pure-CPU `SessionMode::SimulationOnly` build without platform GPU dependencies.
+Downstream libraries (such as `Lib-AVKit`) can include `cmake/CubismProbe.cmake` for a read-only availability check (`LIVE2D_CUBISM_AVAILABLE` / `LIVE2D_CUBISM_REASON`) without triggering `FATAL_ERROR`.
 
 The wrapper's MIT license does not cover Cubism or the sample models. Their bundled licenses apply separately. Downloaded SDKs and build caches remain excluded from the wrapper's source distribution. The preview includes three original sample model directories with [upstream notices](../examples/preview/resources/raw/model_licenses/NOTICE.txt); they retain their separate model licenses.
 

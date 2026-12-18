@@ -316,7 +316,7 @@ int main() {
         PackageSource::FromFile(File(LIVE2D_TEST_MODEL_ROOT).Child("Wanko.model3.json"))).Value();
     CheckDuplicateViewFrameRejected(loaded_asset);
 
-    std::cout << "Live2D v2 UI integration, UseModelSession, DriveMode::ViewFrame/External, and Metal orientation passed\n";
+    std::cout << "Live2D UI integration, UseModelSession, DriveMode::ViewFrame/External, and Metal orientation passed\n";
     return 0;
   } catch (const std::exception& error) {
     std::cerr << "FAIL: " << error.what() << '\n';

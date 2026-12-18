@@ -54,7 +54,7 @@ enum class LoadErrorCode {
   ResourceLimit,
   /// The selected SDK cannot support the model's format or required capabilities.
   UnsupportedModel,
-  /// Required platform or runtime capabilities are unavailable for loading (e.g., sync loading on Web or stub build).
+  /// Required platform or runtime capabilities are unavailable for loading (e.g., sync loading on Web).
   UnsupportedBackend
 };
 
@@ -289,7 +289,7 @@ private:
 /// @brief Synchronously loads, validates, and decodes a Cubism model3 package on the calling thread.
 /// Does not require a live HuxerUI Runtime or TaskScope; suitable for headless export threads, CLI tools, and CTest.
 /// Operational failures (such as invalid paths, traversal, missing files, exceeded limits, or invalid models) are
-/// returned as LoadError rather than thrown. Returns LoadErrorCode::UnsupportedBackend on Web, in stub builds, or for
+/// returned as LoadError rather than thrown. Returns LoadErrorCode::UnsupportedBackend on Web or for
 /// async-only sources (FromRawResource / FromAsyncReader).
 /// @param source Package descriptor created through PackageSource factories.
 /// @param limits Positive byte, file-count, and texture-dimension bounds; defaults to LoadLimits{}.

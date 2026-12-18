@@ -1,6 +1,6 @@
-# HuxerUI::Live2D v2 Architecture & Design
+# HuxerUI::Live2D Architecture & Design
 
-This document describes the clean-slate v2 architecture of `HuxerUI::Live2D`, designed to serve both declarative HuxerUI UI applications and headless real-time/offline media engines (such as `Lib-AVKit` with bgfx compositing, face/body tracking, lip-sync DSP, and MP4 export).
+This document describes the architecture of `HuxerUI::Live2D`, designed to serve both declarative HuxerUI UI applications and headless real-time/offline media engines (such as `Lib-AVKit` with bgfx compositing, face/body tracking, lip-sync DSP, and MP4 export).
 
 ## Goals and Scope
 
@@ -8,7 +8,7 @@ This document describes the clean-slate v2 architecture of `HuxerUI::Live2D`, de
 - **Zero-allocation real-time parameter/part pipeline**: load-time `O(1)` pre-resolved `ParameterHandle` / `PartHandle`, `BeforePhysics` as the default evaluation stage, non-accumulating paused evaluation, and `stabilize_physics` + `Reset(blink_seed)` + `MotionOptions::start_time_seconds` for deterministic video timeline seeking.
 - **Value-safe unified loading (`PackageSource`)**: local `File`, `RawResource`, owned `MemoryPackage`, synchronous `ReadResource` (`ResourceCatalog`), and generic `OpenResourceAsync`, exposed through `LoadModel()` (Runtime-free Native sync) and `LoadModelAsync()` (all 6 platforms).
 - **Zero external shader deployment**: single embedded Metal library via Metal Function Constants (replacing 477 external `.metallib` files and `live2d_configure_app()`), inline WebGL shaders in `live2d-web.js`, and existing embedded GL/D3D11 shaders.
-- **Optional CMake integration**: environment variable SDK discovery, read-only `cmake/CubismProbe.cmake`, optional stub fallback (`LIVE2D_ALLOW_MISSING_SDK`), and CPU-only builds (`LIVE2D_BUILD_GPU_BACKENDS=OFF`).
+- **Optional CMake integration**: environment variable SDK discovery and read-only `cmake/CubismProbe.cmake`.
 
 Out of scope: camera/mic capture, face/pose inference, audio decoding/FFT lip-sync DSP, archive extraction, HTTP downloads, and global asset caches.
 

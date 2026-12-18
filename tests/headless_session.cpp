@@ -310,12 +310,6 @@ void CheckHeadlessGpuOnWorkerThread(const ModelAsset& mao, const ModelAsset& wan
   std::exception_ptr worker_error;
   std::thread worker([&] {
     try {
-#if !LIVE2D_HAS_GPU_BACKEND
-      auto res = ModelSession::Create(mao, {.mode = SessionMode::PixelsOnly});
-      Require(!res.Succeeded() && res.Error().code == PlaybackErrorCode::UnsupportedBackend,
-              "CPU-only build unexpectedly succeeded creating PixelsOnly session");
-      return;
-#else
       // 1. PixelsOnly session on non-UI worker thread, no .app bundle, no HuxerUI Runtime
       auto session_res = ModelSession::Create(mao, {.mode = SessionMode::PixelsOnly});
       if (!session_res.Succeeded()) {
@@ -417,7 +411,6 @@ void CheckHeadlessGpuOnWorkerThread(const ModelAsset& mao, const ModelAsset& wan
 
       wanko_gpu.Close();
       session.Close();
-#endif
     } catch (...) {
       worker_error = std::current_exception();
     }
@@ -443,7 +436,7 @@ int main() {
     CheckCpuSimulationAndPhysics(mao.Value(), wanko.Value());
     CheckHeadlessGpuOnWorkerThread(mao.Value(), wanko.Value());
 
-    std::cout << "Live2D v2 headless session, physics stage, deterministic reset, render-data, and offscreen GPU tests passed\n";
+    std::cout << "Live2D headless session, physics stage, deterministic reset, render-data, and offscreen GPU tests passed\n";
     return 0;
   } catch (const std::exception& error) {
     std::cerr << "FAIL: " << error.what() << '\n';

@@ -593,9 +593,7 @@ public:
 
   Task<void> PrepareAsync() {
     if (mode_ == SessionMode::SimulationOnly) co_return;
-#if defined(LIVE2D_BUILD_GPU_BACKENDS)
     co_await PreparePlatformSurfaceAsync(asset_->runtime);
-#endif
     surface_ = CreatePlatformSurface(*asset_, *model_, mode_);
     co_return;
   }
@@ -680,12 +678,6 @@ private:
 
 } // namespace
 
-#if !defined(LIVE2D_BUILD_GPU_BACKENDS)
-std::unique_ptr<PlatformSurface> CreatePlatformSurface(const AssetImpl&, NativeModel&, SessionMode) {
-  throw std::runtime_error("Live2D was built with LIVE2D_BUILD_GPU_BACKENDS=OFF; only SimulationOnly mode is available");
-}
-#endif
-
 Result<std::shared_ptr<Player>, PlaybackError> CreatePlayerSync(
     std::shared_ptr<const AssetImpl> asset, SessionOptions options) {
   using Created = Result<std::shared_ptr<Player>, PlaybackError>;
@@ -694,14 +686,7 @@ Result<std::shared_ptr<Player>, PlaybackError> CreatePlayerSync(
     player->PrepareSync();
     return Created::Success(std::move(player));
   } catch (const std::runtime_error& error) {
-    const auto code = options.mode != SessionMode::SimulationOnly
-#if !defined(LIVE2D_BUILD_GPU_BACKENDS)
-                          ? PlaybackErrorCode::UnsupportedBackend
-#else
-                          ? PlaybackErrorCode::BackendFailed
-#endif
-                          : PlaybackErrorCode::BackendFailed;
-    return Created::Failure({code, error.what()});
+    return Created::Failure({PlaybackErrorCode::BackendFailed, error.what()});
   }
 }
 
@@ -713,14 +698,7 @@ Task<Result<std::shared_ptr<Player>, PlaybackError>> CreatePlayerAsync(
     co_await player->PrepareAsync();
     co_return Created::Success(std::move(player));
   } catch (const std::runtime_error& error) {
-    const auto code = options.mode != SessionMode::SimulationOnly
-#if !defined(LIVE2D_BUILD_GPU_BACKENDS)
-                          ? PlaybackErrorCode::UnsupportedBackend
-#else
-                          ? PlaybackErrorCode::BackendFailed
-#endif
-                          : PlaybackErrorCode::BackendFailed;
-    co_return Created::Failure({code, error.what()});
+    co_return Created::Failure({PlaybackErrorCode::BackendFailed, error.what()});
   }
 }
 

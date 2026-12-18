@@ -19,6 +19,29 @@ void Check(HRESULT result, const char* operation) {
   if (FAILED(result)) throw std::runtime_error(operation);
 }
 
+#if defined(HUXERUI_WINDOWS_7_COMPAT)
+struct ExternalMailbox {
+  void Init(Size) {
+    throw std::runtime_error("D3D11 ExternalTexture is unavailable on Windows 7 compatibility builds; use PixelsOnly");
+  }
+  void Publish(ID3D11Texture2D*) {}
+  void Finish() {}
+  std::shared_ptr<ExternalTexture> Texture() const noexcept { return nullptr; }
+};
+#else
+struct ExternalMailbox {
+  void Init(Size canvas) { texture = std::make_shared<windows::D3D11Texture>(canvas); }
+  void Publish(ID3D11Texture2D* target) {
+    if (texture) texture->Publish({target, windows::D3D11Texture::Alpha::Premultiplied});
+  }
+  void Finish() {
+    if (texture) texture->Finish();
+  }
+  std::shared_ptr<ExternalTexture> Texture() const noexcept { return texture; }
+  std::shared_ptr<windows::D3D11Texture> texture;
+};
+#endif
+
 struct Context {
   ~Context() {
     if (device) cubism::Rendering::CubismDeviceInfo_D3D11::ReleaseAllDeviceInfo();
@@ -64,13 +87,7 @@ class D3dSurface final : public PlatformSurface {
 public:
   D3dSurface(const AssetImpl& asset, NativeModel& model, SessionMode mode)
       : context_(AcquireContext(asset.runtime)), model_(model) {
-    if (mode == SessionMode::ExternalTexture) {
-#if defined(HUXERUI_WINDOWS_7_COMPAT)
-      throw std::runtime_error("D3D11 ExternalTexture is unavailable on Windows 7 compatibility builds; use PixelsOnly");
-#else
-      mailbox_ = std::make_shared<windows::D3D11Texture>(asset.info.canvas);
-#endif
-    }
+    if (mode == SessionMode::ExternalTexture) mailbox_.Init(asset.info.canvas);
     std::lock_guard lock(context_->context_mutex);
     EnsurePreparedLocked(*context_);
     std::vector<ComPtr<ID3D11ShaderResourceView>> textures;
@@ -105,18 +122,10 @@ public:
       std::lock_guard lock(context_->context_mutex);
       model_.DeleteRenderer();
     }
-#if !defined(HUXERUI_WINDOWS_7_COMPAT)
-    if (mailbox_) mailbox_->Finish();
-#endif
+    mailbox_.Finish();
   }
 
-  std::shared_ptr<ExternalTexture> Texture() const noexcept override {
-#if !defined(HUXERUI_WINDOWS_7_COMPAT)
-    return mailbox_;
-#else
-    return nullptr;
-#endif
-  }
+  std::shared_ptr<ExternalTexture> Texture() const noexcept override { return mailbox_.Texture(); }
 
   PlaybackError Draw(
       NativeModel& model, int pixel_width, int pixel_height, const Camera2D& camera,
@@ -167,13 +176,7 @@ public:
       rendered_width_ = pixel_width;
       rendered_height_ = pixel_height;
 
-#if !defined(HUXERUI_WINDOWS_7_COMPAT)
-      if (publish_texture && mailbox_) {
-        mailbox_->Publish({target_.Get(), windows::D3D11Texture::Alpha::Premultiplied});
-      }
-#else
-      (void)publish_texture;
-#endif
+      if (publish_texture) mailbox_.Publish(target_.Get());
       return {};
     } catch (const std::runtime_error& error) {
       return {PlaybackErrorCode::BackendFailed, error.what()};
@@ -225,9 +228,7 @@ public:
 private:
   std::shared_ptr<Context> context_;
   NativeModel& model_;
-#if !defined(HUXERUI_WINDOWS_7_COMPAT)
-  std::shared_ptr<windows::D3D11Texture> mailbox_;
-#endif
+  ExternalMailbox mailbox_;
   std::vector<ComPtr<ID3D11ShaderResourceView>> textures_;
   ComPtr<ID3D11Texture2D> target_;
   ComPtr<ID3D11RenderTargetView> view_;

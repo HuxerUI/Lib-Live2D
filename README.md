@@ -1,130 +1,66 @@
 # HuxerUI Live2D
 
-Load, simulate, and render Live2D Cubism `.model3.json` characters in HuxerUI applications and headless media pipelines (such as `Lib-AVKit` with bgfx compositing, face/body tracking, lip-sync DSP, and offline video export).
+Load, simulate, and render Live2D Cubism `.model3.json` characters in HuxerUI applications and headless offscreen pipelines.
 
-`HuxerUI::Live2D` provides one unified session architecture (`ModelSession`) serving:
-
-- **Declarative HuxerUI UI**: `UseModelSession()` + `ModelView()` with `DriveMode::ViewFrame` (automatic UI frame rendering) and `DriveMode::External` (passive zero-copy preview of externally rendered sessions).
-- **Headless offscreen GPU rendering**: `ModelSession::Create()` on any thread without a HuxerUI `Runtime` or `.app` bundle, supporting `SessionMode::ExternalTexture` (zero-copy mailbox), `SessionMode::PixelsOnly` (caller-buffer `RenderPixelsInto` / `RenderPixels` / `ReadPixelsInto` with premultiplied RGBA8 output and `RenderedPixels::ToBitmap()`), arbitrary aspect ratios via `Camera2D`, and custom `clear_color`.
-- **Pure-CPU simulation & custom renderers**: `SessionMode::SimulationOnly` (zero GPU resources, optionally built with `-DLIVE2D_BUILD_GPU_BACKENDS=OFF`) and `<huxerui/live2d_render_data.h>` (`InspectTextures`, `InspectRenderFrame`) for custom GPU backends such as `CubismRenderer_Bgfx`.
-- **Real-time tracking & deterministic timeline seeking**: load-time `O(1)` pre-resolved `ParameterHandle` / `PartHandle`, `ParameterWrite` defaulting to `ParameterStage::BeforePhysics` so face/body/lip-sync inputs naturally drive Live2D hair and cloth physics without polluting saved motion baselines, `PartOpacityWrite`, `EvaluationOptions::stabilize_physics`, `MotionOptions::start_time_seconds`, and deterministic `Reset(ResetOptions)` with seeded eye-blink PRNG.
-- **Zero external shader deployment**: all 6 platforms embed their shaders directly inside the library or JS bundle — no `live2d_configure_app()`, no `FrameworkMetallibs`, and no external `live2d-shaders` directory.
-
-The preview under `examples/preview/` includes three official sample characters: Mao, Haru, and Hiyori.
+`HuxerUI::Live2D` centers on a unified `ModelSession` covering declarative UI (`UseModelSession` + `ModelView`), offscreen GPU rendering (`SessionMode::ExternalTexture` / `PixelsOnly`), and pure-CPU simulation (`SessionMode::SimulationOnly` + `<huxerui/live2d_render_data.h>`). All platform shaders are embedded inside the library or JS bundle — no `Install()` hook or extra shader-copy step is required.
 
 ## Platform support
 
-| Platform | Backend | Validation status (v2) |
+All six HuxerUI platforms are supported with embedded shaders:
+
+| Platform | Backend | Notes |
 | --- | --- | --- |
-| macOS arm64 | Metal (`macos::MetalTexture`) | Built (`example_live2d.app` + plain non-`.app` CTest binaries); headless CPU/GPU, `BeforePhysics` hair physics, deterministic reset, `Camera2D`, `UseModelSession`/`ModelView`, CPU-only, stub backend, and upright `SnapshotAsync` orientation tests passed |
-| iOS Simulator (arm64 + x86_64) | Metal (`ios::MetalTexture`) | Built and signed universal Simulator app (`Live2D Preview.app`); runtime simulator UI checks pending |
-| Android arm64-v8a | OpenGL ES / EGL (`android::GlTexture`) | Debug APK built cleanly; physical device runtime checks pending |
-| Web | Cubism Web / WebGL / `VideoFrame` | Emscripten preview built (`example_live2d.js`); TypeScript check, inline shader bundling, and Node Core contract tests (`BeforePhysics`, `SeededEyeBlink`, metadata, 8x timing, deferred context cleanup) passed; browser pixel checks pending |
-| Windows | D3D11 (`windows::D3D11Texture`) | Implemented; host build and runtime checks pending |
-| Linux x86_64 | GDK GL + EGL Surfaceless (`PixelsOnly`) | Implemented; host build and runtime checks pending |
+| macOS (arm64, x86_64) | Metal (`macos::MetalTexture`) | Xcode (offline `.metallib` or runtime MSL fallback) |
+| iOS (arm64 device & Simulator) | Metal (`ios::MetalTexture`) | Xcode (offline `.metallib` or runtime MSL fallback) |
+| Windows (x86_64, x86) | D3D11 (`windows::D3D11Texture`) | Hardware D3D11 with WARP fallback |
+| Android (arm64-v8a, x86, x86_64) | OpenGL ES 2 / EGL (`android::GlTexture`) | JDK 17; Cubism 5 R5 has no `armeabi-v7a` Core |
+| Linux (x86_64) | OpenGL 3.2 (`linux::GlTexture`) | GTK 4.6+, GLEW; auto-detects EGL for headless `PixelsOnly` |
+| Web (WASM) | Cubism Web / WebGL (`web::VideoFrameTexture`) | Emscripten, Node.js, browser `VideoFrame`; async APIs only |
 
-See [validation records](tests/README.md) for exact test commands and coverage. Older Apple OS compatibility is not established for the pinned Core binaries; see [SDK compatibility](docs/cubism-sdk.md#toolchains-and-compatibility).
+See [tests/README.md](tests/README.md) for test commands and validation records, and [docs/cubism-sdk.md](docs/cubism-sdk.md) for SDK/toolchain details.
 
-## Requirements
+## Requirements & preview
 
-- HuxerUI SDK and CLI (tested with version 0.8.0).
-- A C++20 toolchain, CMake 3.20+, and the platform tools required by HuxerUI.
-- Python 3 for downloading the pinned Cubism SDKs.
-- Cubism Native and/or Web 5 R5 (`5-r.5`).
-- A model package you have permission to use, including its `.model3.json` and every referenced dependency.
+Requires HuxerUI SDK 0.8.0+, a C++20 toolchain, CMake 3.20+, Python 3, and Cubism Native/Web 5 R5 (`5-r.5`).
 
-Android builds use JDK 17. Apple builds use Xcode (offline `.metallib` compilation when `MetalToolchain` is installed, or automatic embedded MSL source compilation at runtime when `MetalToolchain` is absent). Linux GPU builds require GTK 4.6+, GLEW, and optionally EGL (`LIVE2D_LINUX_HEADLESS_EGL=ON`) for displayless `PixelsOnly` rendering. Web builds require Node.js, npm, Emscripten, and browser support for `VideoFrame`.
-
-## Try the preview
-
-From this repository's root, download the dependencies:
+Download the pinned Cubism SDKs into `.cache/cubism`:
 
 ```sh
 python3 tools/fetch_cubism.py
 ```
 
-The script verifies pinned archive hashes and extracts both SDKs into `.cache/cubism`. The preview already includes Mao, Haru, and Hiyori under `examples/preview/resources/raw/`.
-
-Build or run the preview with HuxerUI:
+Run or build the bundled preview (Mao, Haru, and Hiyori under `examples/preview/resources/raw/`):
 
 ```sh
 cd examples/preview
-huxerui run macos
+huxerui run windows   # or macos / web
 huxerui build android --java-home /path/to/jdk17
 huxerui build ios
 ```
 
-For Web, install the npm bundler dependencies in this repository root first:
+For Web, install bundler tools in the repository root first:
 
 ```sh
 npm install --prefix .cache/web-tools --no-audit --no-fund esbuild@0.25.12 typescript@5.9.3
-cd examples/preview
-huxerui run web
 ```
 
-## Add the library to your application or sub-library
+## Installation
 
-### HuxerUI application
-
-In your application's `CMakeLists.txt`, after creating `my_app`:
+Add `HuxerUI::Live2D` after `huxerui_add_app(...)` in your `CMakeLists.txt`:
 
 ```cmake
 huxerui_use_library(my_app
     TARGET HuxerUI::Live2D
     URL "https://github.com/HuxerUI/Lib-Live2D.git"
-    TAG "v0.2.0"
+    COMMIT "<full-commit-sha>"
 )
 ```
 
-Include `<huxerui/live2d.h>` (and optionally `<huxerui/live2d_render_data.h>`) and use the `huxerui::live2d` namespace. No `Install()` call and no `live2d_configure_app()` step are required on any platform.
+Include `<huxerui/live2d.h>` and use `huxerui::live2d`. To use an external Cubism 5 R5 checkout, set `LIVE2D_CUBISM_NATIVE_ROOT` or `LIVE2D_CUBISM_WEB_ROOT` (CMake cache or environment variable). Downstream libraries that want optional integration can include `cmake/CubismProbe.cmake` to check `LIVE2D_CUBISM_AVAILABLE` before calling `add_subdirectory()`.
 
-Set `LIVE2D_CUBISM_NATIVE_ROOT` or `LIVE2D_CUBISM_WEB_ROOT` (via CMake cache variable or environment variable) to override the default `.cache/cubism` location.
+## Quick start
 
-### Optional sub-library integration (e.g., `Lib-AVKit`)
-
-Downstream libraries can probe SDK availability without triggering a CMake `FATAL_ERROR`:
-
-```cmake
-include("${LIVE2D_DIR}/cmake/CubismProbe.cmake")
-if (LIVE2D_CUBISM_AVAILABLE)
-    add_subdirectory("${LIVE2D_DIR}" "${CMAKE_CURRENT_BINARY_DIR}/live2d")
-    target_link_libraries(my_engine PRIVATE HuxerUI::Live2D)
-endif ()
-```
-
-Additional CMake options:
-
-| Option | Default | Effect |
-| --- | --- | --- |
-| `LIVE2D_ALLOW_MISSING_SDK` | `OFF` | When `ON` and Cubism SDK is missing, builds a stub `HuxerUI::Live2D` whose loaders return `LoadErrorCode::UnsupportedBackend` |
-| `LIVE2D_BUILD_GPU_BACKENDS` | `ON` | When `OFF`, builds pure-CPU `SessionMode::SimulationOnly` + `live2d_render_data.h` without Metal/GL/D3D GPU dependencies |
-| `LIVE2D_LINUX_HEADLESS_EGL` | `ON` | Enables displayless `EGL_PLATFORM_SURFACELESS_MESA` backend for `SessionMode::PixelsOnly` on Linux |
-
-## Load a model (`PackageSource`)
-
-Every loading entry point accepts a value-safe `PackageSource`:
-
-| Factory | Sync `LoadModel()` | Async `LoadModelAsync()` | Use case |
-| --- | --- | --- | --- |
-| `PackageSource::FromFile(file)` | Native | All platforms | Local filesystem (or Web VFS) `.model3.json` |
-| `PackageSource::FromMemory(entry, files)` | Native | All platforms | Owned `MemoryPackage` (`std::map<std::string, Bytes>`) |
-| `PackageSource::FromReader(entry, callback)` | Native | Native | Lazy sync callback (e.g., `ResourceCatalog` / archive reader) |
-| `PackageSource::FromRawResource(res, opener)` | — | All platforms | HuxerUI generated `RawResource` + `OpenResourceAsync` |
-| `PackageSource::FromAsyncReader(entry, opener)` | — | All platforms | Generic `OpenResourceAsync` without `raw/` prefix |
-
-Sync loading requires no HuxerUI `Runtime` or `TaskScope` and works on any Native thread:
-
-```cpp
-auto loaded = LoadModel(PackageSource::FromFile(File("/path/to/Avatar/Avatar.model3.json")));
-if (!loaded.Succeeded()) {
-  // Inspect loaded.Error().code, .path, .message, and optional .cause
-}
-const ModelAsset asset = std::move(loaded).Value();
-```
-
-## Declarative UI (`UseModelSession` + `ModelView`)
-
-Use `UseModelSession(asset)` at the top level of a composable to asynchronously prepare a stable-identity `ModelSession` and automatically `Close()` it on asset change or unmount:
+### Declarative UI
 
 ```cpp
 #include <huxerui/huxerui.h>
@@ -133,102 +69,73 @@ Use `UseModelSession(asset)` at the top level of a composable to asynchronously 
 using namespace huxerui;
 using namespace huxerui::live2d;
 
-Task<void> LoadCharacter(File manifest, State<ModelAsset> asset, State<std::string> status) {
-  auto result = co_await LoadModelAsync(PackageSource::FromFile(std::move(manifest)));
-  if (!result.Succeeded()) {
-    status = result.Error().path + ": " + result.Error().message;
-    co_return;
-  }
-  asset = std::move(result).Value();
-  status = "Preparing graphics...";
-}
-
 [[huxerui::composable]]
 View CharacterView(File manifest) {
   auto asset = UseState(ModelAsset{});
-  auto status = UseState(std::string("Loading model..."));
   auto paused = UseState(false);
   auto tasks = UseTaskScope();
 
-  Lifecycle([tasks, manifest, asset, status] {
-    auto request = tasks.Launch(LoadCharacter(manifest, asset, status));
-    return [request] { request.Cancel(); };
+  Lifecycle([tasks, manifest, asset] {
+    auto req = tasks.Launch([manifest, asset]() -> Task<void> {
+      auto loaded = co_await LoadModelAsync(PackageSource::FromFile(manifest));
+      if (loaded.Succeeded()) asset = std::move(loaded).Value();
+    });
+    return [req] { req.Cancel(); };
   });
 
   const ModelAsset loaded = asset;
   const ModelSession session = UseModelSession(loaded);
-  if (!session.HasValue()) return Text(status);
+  if (!session.HasValue()) return Text("Loading...");
 
   return Column {
     ModelView(session, {.paused = paused})
-        .On<ModelEvents::Ready>([session, loaded, status] {
-          status = "Ready";
+        .On<ModelEvents::Ready>([session, loaded] {
           for (const auto& group : loaded.Info().motion_groups) {
-            if (group.motions.empty()) continue;
-            auto result = session.PlayMotion(group.name, 0, {.loop = true});
-            if (!result.Succeeded()) status = result.Error().message;
-            break;
+            if (!group.motions.empty()) {
+              session.PlayMotion(group.name, 0, {.loop = true});
+              break;
+            }
           }
         })
-        .On<ModelEvents::HitAreaTapped>([status](std::string name) { status = "Tapped: " + name; })
-        .On<ModelEvents::PlaybackFailed>([status](PlaybackError error) { status = error.message; })
         .With(Frame{.width = 360.0F, .height = 480.0F}),
-    Text(status),
     Button(paused ? "Resume" : "Pause").OnClick([paused] { paused = !paused; }),
   }.With(Spacing(8.0F));
 }
 ```
 
-For bundled raw resources, model switching, retry handling, and localization, see [examples/preview/src/app.cpp](examples/preview/src/app.cpp).
+Use `DriveMode::External` on `ModelView` to passively preview a session rendered externally. See [examples/preview/src/app.cpp](examples/preview/src/app.cpp) for bundled `RawResource` loading, character switching, error retries, and localization.
 
-To display a session driven externally (e.g., by an AV capture/compositor thread), pass `DriveMode::External`:
+### Headless & offscreen rendering
 
-```cpp
-ModelView(external_session, {.drive = DriveMode::External, .camera = {.fit = ImageFit::Contain}})
-```
-
-Multiple `DriveMode::External` views may share one session; at most one mounted `DriveMode::ViewFrame` view may drive a session at a time.
-
-## Headless offscreen rendering & face/lip-sync driving
-
-Create a `ModelSession` on any Native thread without mounting a UI tree or `Runtime`, pre-resolve `ParameterHandle` / `PartHandle` once from `ModelAsset`, and render transparent premultiplied RGBA8 frames directly into an `ExternalTexture` mailbox or caller-owned pixel buffer:
+`LoadModel()` and `ModelSession::Create()` work synchronously on any Native thread without a HuxerUI `Runtime`:
 
 ```cpp
 auto asset = LoadModel(PackageSource::FromFile(File("/path/to/Mao.model3.json"))).Value();
 const auto yaw = asset.FindParameter("ParamAngleX").value_or(ParameterHandle{});
-const auto mouth_open = asset.FindParameter("ParamMouthOpenY").value_or(ParameterHandle{});
+const auto mouth = asset.FindParameter("ParamMouthOpenY").value_or(ParameterHandle{});
 
 auto session = ModelSession::Create(asset, {.mode = SessionMode::PixelsOnly}).Value();
 session.Reset({.blink_seed = 42});
 
-std::vector<std::byte> frame_rgba(1080 * 1920 * 4);
-const std::array writes{
-    ParameterWrite{yaw, 18.0F},         // defaults to Override, weight 1.0, BeforePhysics
-    ParameterWrite{mouth_open, 0.85F},
-};
-
-// First frame after timeline Seek: settle physics immediately with stabilize_physics = true
+std::vector<std::byte> rgba(1080 * 1920 * 4);
+const std::array writes{ParameterWrite{yaw, 18.0F}, ParameterWrite{mouth, 0.85F}};
 session.RenderPixelsInto(
     1080, 1920, 1.0 / 30.0,
-    {
-        .evaluation = {.stabilize_physics = true, .parameters = writes},
-        .camera = {.fit = ImageFit::Contain, .zoom = 1.4F, .offset = {0.0F, -0.15F}},
-    },
-    frame_rgba, 1080 * 4);
-
+    {.evaluation = {.stabilize_physics = true, .parameters = writes},
+     .camera = {.fit = ImageFit::Contain, .zoom = 1.4F}},
+    rgba, 1080 * 4);
 session.Close();
 ```
 
-For zero-copy GPU compositing (e.g., bgfx), use `SessionMode::ExternalTexture`, call `session.Render(width, height, delta, frame_options)`, and obtain the platform `ExternalTexture` via `session.Texture()`. For custom GPU renderers (`CubismRenderer_Bgfx`), include `<huxerui/live2d_render_data.h>` and pair `SessionMode::SimulationOnly` + `session.Step(...)` with `InspectTextures(asset)` and `InspectRenderFrame(session, width, height, camera)`.
+Use `SessionMode::ExternalTexture` + `session.Render(...)` for zero-copy GPU texture publication, or `SessionMode::SimulationOnly` with `<huxerui/live2d_render_data.h>` (`InspectTextures` / `InspectRenderFrame`) for custom renderers.
 
-## Further documentation
+## Documentation
 
-- [Architecture and design (v2)](docs/live2d-design.md)
-- [SDK setup and compatibility](docs/cubism-sdk.md)
+- [Architecture and design](docs/live2d-design.md)
+- [Cubism SDK setup and compatibility](docs/cubism-sdk.md)
 - [Tests and validation records](tests/README.md)
-- [Public API](include/huxerui/live2d.h)
-- [Custom renderer data API](include/huxerui/live2d_render_data.h)
+- [Public API](include/huxerui/live2d.h) · [Custom renderer data API](include/huxerui/live2d_render_data.h)
 
 ## License
 
-The wrapper is available under the [MIT License](LICENSE). Cubism SDK components and sample models retain their own license terms; this repository's license does not cover them. The bundled models include [source and license notices](examples/preview/resources/raw/model_licenses/NOTICE.txt) and the [unmodified upstream license notice](examples/preview/resources/raw/model_licenses/CubismSdkForNative-LICENSE.txt).
+Wrapper code is licensed under the [MIT License](LICENSE). Cubism SDK components and sample models remain under their respective licenses; see [examples/preview/resources/raw/model_licenses/NOTICE.txt](examples/preview/resources/raw/model_licenses/NOTICE.txt) and [CubismSdkForNative-LICENSE.txt](examples/preview/resources/raw/model_licenses/CubismSdkForNative-LICENSE.txt).

@@ -73,7 +73,7 @@ for (const moc of ['../outside.moc3', '/absolute.moc3', 'C:/model.moc3', 'bad\\p
   assert.equal(invalid.invalidPath, true, `Path error category was lost: ${moc}`);
 }
 
-// 3. Prepare Wanko & Mao assets and verify v2 metadata (MotionInfo, parts, eye_blink_parameters)
+// 3. Prepare Wanko & Mao assets and verify metadata (MotionInfo, parts, eye_blink_parameters)
 const prepareDir = async (dir, manifestName) => {
   const m = bridge.manifest(bytesFrom(dir, manifestName), manifestName);
   assert.equal(m.error, '');
@@ -176,4 +176,4 @@ assert.equal(manager.getShader(survivor), undefined);
 bridge.release(mao);
 bridge.release(wanko);
 bridge.release(wanko);
-console.log('Web v2 Core contract (inline shaders, BeforePhysics, SeededEyeBlink, metadata, 8x timing, deferred cleanup) passed');
+console.log('Web Core contract (inline shaders, BeforePhysics, SeededEyeBlink, metadata, 8x timing, deferred cleanup) passed');
