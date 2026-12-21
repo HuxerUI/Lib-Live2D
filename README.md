@@ -4,6 +4,12 @@ Load, simulate, and render Live2D Cubism `.model3.json` characters in HuxerUI ap
 
 `HuxerUI::Live2D` centers on a unified `ModelSession` covering declarative UI (`UseModelSession` + `ModelView`), offscreen GPU rendering (`SessionMode::ExternalTexture` / `PixelsOnly`), and pure-CPU simulation (`SessionMode::SimulationOnly` + `<huxerui/live2d_render_data.h>`). All platform shaders are embedded inside the library or JS bundle — no `Install()` hook or extra shader-copy step is required.
 
+## Showcase
+
+![Haru, Mao, and Hiyori blinking, tilting their heads, and changing expressions](docs/showcase/characters.webp)
+
+Haru, Mao, and Hiyori from the [preview app](examples/preview/) were rendered offscreen with `ModelSession::RenderPixels()`.
+
 ## Platform support
 
 All six HuxerUI platforms are supported with embedded shaders:
