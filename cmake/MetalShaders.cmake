@@ -1,5 +1,5 @@
 set(_shader_source "${LIVE2D_CUBISM_NATIVE_ROOT}/Framework/src/Rendering/Metal/Shaders")
-set(_override_blend_funcs "${CMAKE_CURRENT_LIST_DIR}/../platform/apple/shaders/BlendShaderFuncs.h")
+set(_override_blend_funcs "${CMAKE_CURRENT_LIST_DIR}/../src/apple/shaders/BlendShaderFuncs.h")
 set(_shader_stage "${CMAKE_CURRENT_BINARY_DIR}/cubism-metal-src")
 set(_shader_air_dir "${CMAKE_CURRENT_BINARY_DIR}/cubism-metal-air")
 set(_shader_metallib "${CMAKE_CURRENT_BINARY_DIR}/cubism-metal-air/live2d_metal.metallib")
