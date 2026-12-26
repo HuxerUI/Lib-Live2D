@@ -33,7 +33,7 @@ This inventory was checked against the downloaded files and their README documen
 | iOS | Static Core for arm64 devices and arm64/x86_64 Simulator, including Debug/Release |
 | macOS | Static and dynamic Core for arm64 and x86_64 |
 | Windows | Dynamic Core for x86/x86_64 and static MD/MDd/MT/MTd variants for VC++ 141/142/143 |
-| Linux | x86_64 Core; ARM64 is under `experimental` and is not claimed as validated support |
+| Linux | Static and shared `x86_64` Core under `linux/x86_64`; ARM64 (`aarch64`/`arm64`) is shipped under `experimental/linux/arm64` — `CubismProbe.cmake` checks standard Linux Core paths first and falls back to the upstream experimental ARM64 Core directly (build/packaging verified; Linux GPU runtime validation remains pending) |
 | Web | Separate JavaScript Core, TypeScript declarations, Web Framework, and browser samples |
 
 Native renderer sources for OpenGL, Metal, and D3D11 are in Framework. Web uses its own SDK rather than compiling Native Core into WASM. macOS Metal integration has passed host tests and manual display/input checks; the presence of a Core binary alone is not evidence of renderer compatibility.

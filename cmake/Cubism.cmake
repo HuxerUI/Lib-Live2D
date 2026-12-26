@@ -4,6 +4,10 @@ if (NOT LIVE2D_CUBISM_AVAILABLE)
     message(FATAL_ERROR "${LIVE2D_CUBISM_REASON}")
 endif ()
 
+if (LIVE2D_CUBISM_CORE_EXPERIMENTAL)
+    message(STATUS "HuxerUI::Live2D using upstream experimental Cubism Core: ${LIVE2D_CUBISM_CORE_PATH}")
+endif ()
+
 if (EMSCRIPTEN)
     include("${CMAKE_CURRENT_LIST_DIR}/Web.cmake")
     return()

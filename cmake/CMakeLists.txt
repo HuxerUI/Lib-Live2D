@@ -7,6 +7,10 @@ if (NOT LIVE2D_CUBISM_AVAILABLE)
     message(FATAL_ERROR "${LIVE2D_CUBISM_REASON}")
 endif ()
 
+if (LIVE2D_CUBISM_CORE_EXPERIMENTAL)
+    message(STATUS "HuxerUI::Live2D using upstream experimental Cubism Core: ${LIVE2D_CUBISM_CORE_PATH}")
+endif ()
+
 set(_live2d_core_location "${LIVE2D_CUBISM_CORE_PATH}")
 if (WIN32 AND CMAKE_BUILD_TYPE STREQUAL "Debug" AND LIVE2D_CUBISM_CORE_DEBUG_PATH AND EXISTS "${LIVE2D_CUBISM_CORE_DEBUG_PATH}")
     set(_live2d_core_location "${LIVE2D_CUBISM_CORE_DEBUG_PATH}")

@@ -20,7 +20,7 @@ All six HuxerUI platforms are supported with embedded shaders:
 | iOS (arm64 device & Simulator) | Metal (`ios::MetalTexture`) | Xcode (offline `.metallib` or runtime MSL fallback) |
 | Windows (x86_64, x86) | D3D11 (`windows::D3D11Texture`) | Hardware D3D11 with WARP fallback |
 | Android (arm64-v8a, x86, x86_64) | OpenGL ES 2 / EGL (`android::GlTexture`) | JDK 17; Cubism 5 R5 has no `armeabi-v7a` Core |
-| Linux (x86_64) | OpenGL 3.2 (`linux::GlTexture`) | GTK 4.6+, GLEW; auto-detects EGL for headless `PixelsOnly` |
+| Linux (x86_64, arm64) | OpenGL 3.2 (`linux::GlTexture`) | GTK 4.6+, GLEW; auto-detects EGL for headless `PixelsOnly`; `arm64` falls back to Cubism 5 R5 experimental Core |
 | Web (WASM) | Cubism Web / WebGL (`web::VideoFrameTexture`) | Emscripten, Node.js, browser `VideoFrame`; async APIs only |
 
 See [tests/README.md](tests/README.md) for test commands and validation records, and [docs/cubism-sdk.md](docs/cubism-sdk.md) for SDK/toolchain details.

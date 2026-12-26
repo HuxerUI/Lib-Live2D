@@ -1,5 +1,6 @@
 # Read-only probe for pinned Cubism 5 R5 SDK availability and platform Core slice.
-# Sets LIVE2D_CUBISM_AVAILABLE, LIVE2D_CUBISM_REASON, LIVE2D_CUBISM_CORE_PATH, and LIVE2D_FRAMEWORK_SOURCE.
+# Sets LIVE2D_CUBISM_AVAILABLE, LIVE2D_CUBISM_REASON, LIVE2D_CUBISM_CORE_PATH, LIVE2D_CUBISM_CORE_EXPERIMENTAL,
+# and LIVE2D_FRAMEWORK_SOURCE.
 # Never emits FATAL_ERROR; safe to include from downstream libraries (e.g., Lib-AVKit AUTO mode).
 
 set(_live2d_default_native_root "${CMAKE_CURRENT_LIST_DIR}/../.cache/cubism/CubismSdkForNative-5-r.5")
@@ -19,6 +20,7 @@ set(LIVE2D_CUBISM_WEB_ROOT "${_live2d_default_web_root}"
 set(LIVE2D_CUBISM_AVAILABLE FALSE)
 set(LIVE2D_CUBISM_REASON "")
 set(LIVE2D_CUBISM_CORE_PATH "")
+set(LIVE2D_CUBISM_CORE_EXPERIMENTAL FALSE)
 set(LIVE2D_FRAMEWORK_SOURCE "")
 set(LIVE2D_CUBISM_DEFINITIONS "")
 
@@ -87,7 +89,35 @@ elseif (WIN32)
     set(LIVE2D_CUBISM_CORE_DEBUG_PATH "${_live2d_core_dir}/windows/${_live2d_arch}/143/Live2DCubismCore_MDd.lib")
     set(LIVE2D_FRAMEWORK_SOURCE D3D11)
 elseif (CMAKE_SYSTEM_NAME STREQUAL "Linux")
-    set(LIVE2D_CUBISM_CORE_PATH "${_live2d_core_dir}/linux/${CMAKE_SYSTEM_PROCESSOR}/libLive2DCubismCore.a")
+    string(TOLOWER "${CMAKE_SYSTEM_PROCESSOR}" _live2d_linux_arch)
+    if (_live2d_linux_arch MATCHES "^(aarch64|arm64)$")
+        set(_live2d_linux_standard_candidates
+                "${_live2d_core_dir}/linux/${_live2d_linux_arch}/libLive2DCubismCore.a"
+                "${_live2d_core_dir}/linux/aarch64/libLive2DCubismCore.a"
+                "${_live2d_core_dir}/linux/arm64/libLive2DCubismCore.a")
+        list(REMOVE_DUPLICATES _live2d_linux_standard_candidates)
+        set(_live2d_linux_experimental_core
+                "${_live2d_core_dir}/experimental/linux/arm64/libLive2DCubismCore.a")
+        foreach (_candidate IN LISTS _live2d_linux_standard_candidates)
+            if (EXISTS "${_candidate}")
+                set(LIVE2D_CUBISM_CORE_PATH "${_candidate}")
+                break()
+            endif ()
+        endforeach ()
+        if (NOT LIVE2D_CUBISM_CORE_PATH AND EXISTS "${_live2d_linux_experimental_core}")
+            set(LIVE2D_CUBISM_CORE_PATH "${_live2d_linux_experimental_core}")
+            set(LIVE2D_CUBISM_CORE_EXPERIMENTAL TRUE)
+        endif ()
+        if (NOT LIVE2D_CUBISM_CORE_PATH)
+            set(_live2d_linux_tried ${_live2d_linux_standard_candidates} "${_live2d_linux_experimental_core}")
+            list(JOIN _live2d_linux_tried ", " _live2d_tried)
+            set(LIVE2D_CUBISM_REASON
+                    "Cubism 5 R5 does not provide a Linux ARM64 Core slice (checked: ${_live2d_tried})")
+            return()
+        endif ()
+    else ()
+        set(LIVE2D_CUBISM_CORE_PATH "${_live2d_core_dir}/linux/${CMAKE_SYSTEM_PROCESSOR}/libLive2DCubismCore.a")
+    endif ()
     set(LIVE2D_FRAMEWORK_SOURCE OpenGL)
     set(LIVE2D_CUBISM_DEFINITIONS CSM_TARGET_LINUX_GL)
 endif ()
