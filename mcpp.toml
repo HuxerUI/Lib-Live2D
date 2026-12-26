@@ -1,7 +1,7 @@
 [package]
 namespace   = "huxerui"
 name        = "live2d"
-version     = "0.2.0"
+version     = "0.1.0"
 standard    = "c++23"
 license     = "MIT"
 repo        = "https://github.com/HuxerUI/Lib-Live2D"
