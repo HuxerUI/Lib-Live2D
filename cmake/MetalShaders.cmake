@@ -117,5 +117,7 @@ endif ()
 
 add_custom_target(live2d_metal_shaders DEPENDS "${_shader_header}")
 add_dependencies(Framework live2d_metal_shaders)
-add_dependencies(huxerui_live2d live2d_metal_shaders)
+if (TARGET huxerui_live2d)
+    add_dependencies(huxerui_live2d live2d_metal_shaders)
+endif ()
 target_include_directories(Framework PRIVATE "${CMAKE_CURRENT_BINARY_DIR}/live2d-generated")

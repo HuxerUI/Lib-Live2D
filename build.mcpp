@@ -1,0 +1,145 @@
+// Build Cubism 5 R5 SDK dependencies, select platform sources, and run huxerui.rules.
+
+import std;
+import mcpp;
+import huxerui.rules;
+import mcpp.deps.cmake;
+
+namespace {
+
+std::string quote(std::string_view value) {
+    std::string result = "'";
+    for (const char ch : value) {
+        if (ch == '\'') {
+            result += "'\\''";
+        } else {
+            result += ch;
+        }
+    }
+    return result + "'";
+}
+
+bool probe_pkg_config(std::string_view spec, std::string_view tag, bool required) {
+    const std::string output = std::string(mcpp::out_dir()) + "/live2d-" + std::string(tag) + "-pkg-config.txt";
+    const std::string command = "pkg-config --cflags --libs " + std::string(spec) + " > " + quote(output) + " 2>&1";
+    const bool success = std::system(command.c_str()) == 0;
+    std::ifstream flags(output);
+    if (!success || !flags) {
+        if (required && flags) {
+            std::cerr << flags.rdbuf();
+        }
+        return false;
+    }
+    std::string flag;
+    while (flags >> flag) {
+        if (flag.starts_with("-I")) {
+            mcpp::include_dir(flag.substr(2).c_str());
+        } else if (flag.starts_with("-L")) {
+            mcpp::link_search(flag.substr(2).c_str());
+        } else if (flag.starts_with("-l")) {
+            mcpp::link_lib(flag.substr(2).c_str());
+        } else if (flag.starts_with("-Wl,")) {
+            mcpp::link_flag(flag.c_str());
+        } else if (flag == "-pthread" || flag.starts_with("-msse") || flag.starts_with("-mfpmath")) {
+            // Dialect flags belong to the whole graph rather than one package's BMI.
+        } else {
+            mcpp::cxxflag(flag.c_str());
+        }
+    }
+    return true;
+}
+
+bool configure_linux() {
+    for (const char* var : {"PKG_CONFIG_PATH", "PKG_CONFIG_LIBDIR", "PKG_CONFIG_SYSROOT_DIR"}) {
+        mcpp::rerun_if_env_changed(var);
+    }
+    if (!probe_pkg_config("'gtk4 >= 4.6'", "gtk4", true)) {
+        std::cerr << "Lib-Live2D: Linux build requires gtk4 >= 4.6 via pkg-config.\n";
+        return false;
+    }
+    if (probe_pkg_config("egl", "egl", false)) {
+        mcpp::cxxflag("-DLIVE2D_LINUX_HEADLESS_EGL=1");
+    }
+    return true;
+}
+
+bool configure_web() {
+    mcpp::rerun_if_env_changed("LIVE2D_CUBISM_WEB_ROOT");
+    const std::filesystem::path root = mcpp::manifest_dir();
+    const char* env_root = std::getenv("LIVE2D_CUBISM_WEB_ROOT");
+    const std::filesystem::path web_root =
+        (env_root && *env_root) ? std::filesystem::path(env_root) : (root / ".cache/cubism/CubismSdkForWeb-5-r.5");
+    const std::filesystem::path web_core = web_root / "Core/live2dcubismcore.js";
+    if (!std::filesystem::is_regular_file(web_core)) {
+        std::cerr << "Lib-Live2D: Cubism Web 5 R5 SDK is missing. "
+                     "Run python3 tools/fetch_cubism.py or set LIVE2D_CUBISM_WEB_ROOT.\n";
+        return false;
+    }
+    const std::filesystem::path bundle = std::filesystem::path(mcpp::out_dir()) / "live2d-web.js";
+    const std::string command = "node " + quote((root / "tools/build_web.mjs").string()) + " " +
+                                quote(web_root.string()) + " " + quote(bundle.string());
+    if (std::system(command.c_str()) != 0) {
+        std::cerr << "Lib-Live2D: failed to bundle platform/web/bridge.ts with tools/build_web.mjs.\n";
+        return false;
+    }
+    mcpp::rerun_if_changed("platform/web/bridge.ts");
+    mcpp::rerun_if_changed("tools/build_web.mjs");
+    mcpp::link_flag("--extern-pre-js");
+    mcpp::link_flag(web_core.string().c_str());
+    mcpp::link_flag("--extern-pre-js");
+    mcpp::link_flag(bundle.string().c_str());
+    return true;
+}
+
+} // namespace
+
+int main() {
+    const std::string_view os = mcpp::target_os();
+    const std::string_view env = mcpp::target_env();
+
+    huxerui::rules::options options{
+        .sources = {
+            "src/model.cpp",
+            "src/model_view.cpp",
+        },
+    };
+
+    if (os == "emscripten") {
+        if (!configure_web()) {
+            return 1;
+        }
+        options.sources.push_back("platform/web/src/web_model.cpp");
+    } else {
+        mcpp::rerun_if_env_changed("LIVE2D_CUBISM_NATIVE_ROOT");
+        mcpp::deps::cmake::options cubism;
+        cubism.source = "cmake";
+        cubism.name = "live2d-cubism-dependencies";
+        cubism.libraries = {"huxerui_live2d_cubism_framework", "huxerui_live2d_cubism_core"};
+        if (const char* native_root = std::getenv("LIVE2D_CUBISM_NATIVE_ROOT"); native_root && *native_root) {
+            cubism.cache_args.push_back(std::string("-DLIVE2D_CUBISM_NATIVE_ROOT=") + native_root);
+        }
+        if (!mcpp::deps::cmake::use(cubism)) {
+            return 1;
+        }
+
+        options.sources.push_back("src/native/image_decode.cpp");
+        options.sources.push_back("src/native/native_asset.cpp");
+        options.sources.push_back("src/native/native_model.cpp");
+        if (env == "android") {
+            options.sources.push_back("platform/android/src/main/cpp/gl_surface.cpp");
+        } else if (os == "windows") {
+            options.sources.push_back("platform/windows/src/d3d_surface.cpp");
+        } else if (os == "linux") {
+            if (!configure_linux()) {
+                return 1;
+            }
+            options.sources.push_back("platform/linux/src/gl_surface.cpp");
+        } else if (os == "ios") {
+            options.sources.push_back("platform/ios/src/metal_surface.mm");
+        } else if (os == "macos") {
+            options.sources.push_back("platform/macos/src/metal_surface.mm");
+        }
+    }
+
+    return huxerui::rules::configure(std::move(options)) ? 0 : 1;
+}

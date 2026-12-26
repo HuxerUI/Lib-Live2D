@@ -1,0 +1,69 @@
+[package]
+namespace   = "huxerui"
+name        = "live2d"
+version     = "0.2.0"
+standard    = "c++23"
+license     = "MIT"
+repo        = "https://github.com/HuxerUI/Lib-Live2D"
+description = "Live2D Cubism model loading, offscreen rendering, and declarative view library for HuxerUI"
+
+# The library's public identity. huxerui.rules derives `huxerui_live2d` as the resource namespace,
+# matching CMake's `huxerui_add_resources(huxerui_live2d ROOT resources NAMESPACE huxerui_live2d)`.
+[package.metadata.huxerui]
+library   = "HuxerUI::Live2D"
+resources = "resources"
+name      = "Live2D"
+id        = "org.huxerui.lib.live2d"
+namespace = "huxerui::live2d"
+
+[dependencies]
+huxerui.huxerui = "0.9.6"
+
+[build-dependencies.mcpp]
+plugins = { version = "0.26.1", features = ["deps-cmake"], host-module = true }
+
+[targets.huxerui_live2d]
+kind = "lib"
+
+# The module an mcpp consumer imports (`import huxerui.live2d;`); a CMake consumer includes `<huxerui/live2d.h>`.
+[lib]
+path = "modules/live2d.cppm"
+
+[build]
+# build.mcpp selects the platform sources and calls huxerui::rules::configure().
+sources              = []
+include_dirs         = ["include", "src"]
+private_include_dirs = ["src"]
+
+[target.windows.build]
+defines = ["NOMINMAX", "WIN32_LEAN_AND_MEAN", "LIVE2D_EMBEDDED_SHADERS"]
+
+[target.windows.runtime]
+libraries = ["d3d11", "d3dcompiler", "dxgi"]
+
+[target.macos.build]
+cxxflags = ["-fobjc-arc"]
+
+[target.macos.runtime]
+frameworks = ["Metal", "MetalKit", "Foundation"]
+
+[target.'cfg(os = "ios")'.build]
+cxxflags = ["-fobjc-arc"]
+
+[target.'cfg(os = "ios")'.runtime]
+frameworks = ["Metal", "MetalKit", "Foundation"]
+
+[target.'cfg(env = "android")'.build]
+defines = ["CSM_TARGET_ANDROID_ES2", "LIVE2D_EMBEDDED_SHADERS"]
+
+[target.'cfg(env = "android")'.runtime]
+libraries = ["GLESv2", "EGL", "log"]
+
+[target.'cfg(all(os = "linux", not(env = "android")))'.build]
+defines = ["CSM_TARGET_LINUX_GL", "LIVE2D_EMBEDDED_SHADERS"]
+
+[target.'cfg(all(os = "linux", not(env = "android")))'.runtime]
+libraries = ["GLEW", "GL"]
+
+[target.'cfg(os = "emscripten")']
+requires_abi = { exceptions = true }
